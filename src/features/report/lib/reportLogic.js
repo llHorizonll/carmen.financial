@@ -538,6 +538,15 @@ export const rowDimensionsOverlap = (left, right) => {
   return true;
 };
 
+export const rowDimensionsAreSubset = (next, previous) => {
+  const nextSets = filterEngineRows(next, INITIAL_MASTER_DATA).dimensionSets;
+  const previousSets = filterEngineRows(previous, INITIAL_MASTER_DATA).dimensionSets;
+  return [...previousSets].every(([key, values]) => {
+    const nextValues = nextSets.get(key);
+    return !values.size || Boolean(nextValues?.size && [...nextValues].every(value => values.has(value)));
+  });
+};
+
 const matchesReportCategory = ({ reportCategories, dAccType, hasAccMap, dAccCode, accSet }) => {
   if (reportCategories.includes('ALL')) return true;
   const isIncome = ['I', 'E', 'R', 'INC', 'EXP', 'REV', 'COS', 'PL'].some(t => dAccType === t || dAccType.startsWith(t));

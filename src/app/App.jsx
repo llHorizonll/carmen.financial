@@ -131,6 +131,7 @@ import {
   findBrokenReferences,
   findRowMappingConflicts,
   rowDimensionsOverlap,
+  rowDimensionsAreSubset,
   rowDepartmentsOverlap,
   getLatestCreatedReport,
 } from "../features/report/lib/reportLogic.js";
@@ -2582,24 +2583,29 @@ export default function App({ onLogout = null }) {
               .split(/[;,\n]/)
               .map((code) => code.trim())
               .filter(Boolean);
-            const selectedCodes = new Set(nextAccCodes.map(normalizeAccLookupCode));
             const nextDimensions = dimensionDefinitions
               .map(({ key }) => ({ key, value: String(editingRow[key] || "").trim() }))
               .filter(({ value }) => value);
+            const previousRow = setupReport.rows.find((row) => row.id === editingRow.id);
+            // Imported overlaps can be repaired one row at a time without moving existing accounts.
+            const preservesExistingMapping = previousRow &&
+              ['dept', 'deptGroup', 'groups', 'groupLevel'].every((key) =>
+                String(editingRow[key] || '') === String(previousRow[key] || ''),
+              ) && rowDimensionsAreSubset({ dimensions: nextDimensions }, previousRow);
+            const previousCodes = new Set(String(previousRow?.accCodes || '')
+              .split(/[;,\n]/).map(normalizeAccLookupCode));
+            const selectedCodes = new Set(nextAccCodes.map(normalizeAccLookupCode));
+            const getConflictingCodes = (row) => String(row.accCodes || '')
+              .split(/[;,\n]/).map((code) => code.trim())
+              .filter((code) => selectedCodes.has(normalizeAccLookupCode(code)) &&
+                !(preservesExistingMapping && previousCodes.has(normalizeAccLookupCode(code)) &&
+                  !rowDimensionsAreSubset(row, { dimensions: nextDimensions })));
             const conflictingRows = setupReport.rows.filter((row) =>
               row.id !== editingRow.id &&
               rowDepartmentsOverlap(editingRow, row, masterData) &&
               rowDimensionsOverlap({ ...editingRow, dimensions: nextDimensions }, row) &&
-              String(row.accCodes || "")
-                .split(/[;,\n]/)
-                .some((code) => selectedCodes.has(normalizeAccLookupCode(code.trim()))),
+              getConflictingCodes(row).length > 0,
             );
-            const conflictingCodes = [...new Set(conflictingRows.flatMap((row) =>
-              String(row.accCodes || "")
-                .split(/[;,\n]/)
-                .map((code) => code.trim())
-                .filter((code) => selectedCodes.has(normalizeAccLookupCode(code))),
-            ))];
             const updates = {
               desc: editingRow.desc,
               dept: editingRow.dept,
@@ -2622,7 +2628,7 @@ export default function App({ onLogout = null }) {
                         accCodes: String(row.accCodes || "")
                           .split(/[;,\n]/)
                           .map((code) => code.trim())
-                          .filter((code) => !conflictingCodes.some((conflict) =>
+                          .filter((code) => !getConflictingCodes(row).some((conflict) =>
                             normalizeAccLookupCode(conflict) === normalizeAccLookupCode(code),
                           ))
                           .join(", "),
@@ -2631,7 +2637,7 @@ export default function App({ onLogout = null }) {
               });
               setEditingRow(null);
             };
-            if (conflictingCodes.length) {
+            if (conflictingRows.length) {
               requestConfirmation({
                 title: "Review mapping changes",
                 msg: "These accounts overlap another row's department and dimensions. Moving them will remove them from the rows below.",
@@ -2639,7 +2645,7 @@ export default function App({ onLogout = null }) {
                 details: <MappingConflictPreview targetName={editingRow.desc} rows={conflictingRows.map(row => ({
                   row,
                   reference: `R${setupReport.rows.findIndex(item => item.id === row.id) + 1}`,
-                  codes: String(row.accCodes || '').split(/[;,\n]/).map(code => code.trim()).filter(code => selectedCodes.has(normalizeAccLookupCode(code))),
+                  codes: getConflictingCodes(row),
                 }))} />,
                 onConfirm: applyMapping,
               });
