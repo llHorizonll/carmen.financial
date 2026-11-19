@@ -331,6 +331,62 @@ describe("Excel template import", () => {
     ]);
   });
 
+  it.each(["", "E", "D"])("reads the account mapping with column %j in a multi-row block", (accountMappingColumn) => {
+    const matrix = [
+      ["", "", "", "Mapping Area"],
+      ["", "", "", "Separate list", "", "*Account Code"],
+      ["", "", "", "", "", "1st Range", "", "2nd Range"],
+      ["Description", "Actual", "Budget", "Codes", "", "From", "To", "From", "To"],
+      ["Employee Benefits", 100, 90, "6000102,6000999", "6000102,6000999,7000000,8000000", 6000102, "6000999", 7000000, ""],
+      ["Other Expenses", 200, 180, "", "", 6001000],
+    ];
+    const sheet = analyzeExcelSheet("Room", matrix, [], new Map(), {
+      descriptionColumn: "A",
+      accountMappingColumn,
+    }, {
+      accCodes: ["6000101", "6000102", "6000103", "6000108", "6000999", "6001000", "7000000", "8000000"],
+    });
+    const [report] = createReportsFromExcelSheets(
+      { fileName: "Paresa.xlsm", sheets: [sheet] },
+      ["Room"],
+      { companyName: "Hotel", userIds: [], owner: "admin", idSeed: 1 },
+    );
+
+    const expectedCodes = {
+      "": "6000102, 6000103, 6000108, 6000999, 7000000",
+      E: "6000102, 6000103, 6000108, 6000999, 7000000, 8000000",
+      D: "6000102, 6000999",
+    };
+    expect(report.rows.find((row) => row.desc === "Employee Benefits")?.accCodes)
+      .toBe(expectedCodes[accountMappingColumn]);
+  });
+
+  it.each([
+    ["", "110, 120"],
+    ["D", "110, 120"],
+    ["E", "110"],
+  ])("reads department mapping with column %j in a multi-row block", (deptMappingColumn, expectedDept) => {
+    const matrix = [
+      ["", "", "", "", "Mapping Area"],
+      ["", "", "", "", "*Department Code"],
+      ["", "", "", "", "Dept 1 Range", "Dept 2 Range"],
+      ["Description", "Actual", "Budget", "", "From", "From"],
+      ["Employee Benefits", 100, 90, "110,,,,", 110, 120],
+      ["Other Expenses", 200, 180, ",,,,", "", ""],
+    ];
+    const sheet = analyzeExcelSheet("Room", matrix, [], new Map(), {
+      descriptionColumn: "A",
+      deptMappingColumn,
+    }, {
+      depts: ["110", "115", "120"],
+    });
+
+    expect(sheet.detectedRows.find((row) => row.desc === "Employee Benefits")?.dept)
+      .toBe(expectedDept);
+    expect(sheet.detectedRows.find((row) => row.desc === "Other Expenses")?.dept)
+      .toBe("");
+  });
+
   it("ignores a description heading left of the detail labels", () => {
     const sheet = analyzeExcelSheet("DRR RO BY MARKET SEGMENT", [
       ["Description", "", "Actual", "Budget"],

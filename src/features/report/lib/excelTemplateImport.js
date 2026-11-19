@@ -141,6 +141,9 @@ const detectLinkedMappingColumns = (matrix, options = {}) => {
     row.some((value) => /^dept\s*1$/i.test(cleanText(value))) &&
     row.some((value) => /^from$/i.test(cleanText(value))),
   );
+  const accountHeaderIndex = matrix.slice(0, 12).findIndex((row) =>
+    row.some((value) => /^\*?\s*account\s+code$/i.test(cleanText(value))),
+  );
   result.legacyAccountRanges = [];
   result.legacyDeptColumns = [];
   if (legacyHeader) {
@@ -155,6 +158,39 @@ const detectLinkedMappingColumns = (matrix, options = {}) => {
     legacyHeader.forEach((value, columnIndex) => {
       if (/^dept\s*\d+$/i.test(cleanText(value))) result.legacyDeptColumns.push(columnIndex);
     });
+  }
+  if (result.legacyDeptColumns.length === 0) {
+    const deptHeader = matrix.slice(0, 12).find((row) =>
+      row.some((value) => /^dept\s*1\s+range$/i.test(cleanText(value))),
+    );
+    deptHeader?.forEach((value, columnIndex) => {
+      if (/^dept\s*\d+\s+range$/i.test(cleanText(value))) {
+        result.legacyDeptColumns.push(columnIndex);
+      }
+    });
+    const firstDeptColumn = result.legacyDeptColumns[0];
+    if (firstDeptColumn > 0 && !cleanText(deptHeader[firstDeptColumn - 1])) {
+      result.deptSummaryColumn = firstDeptColumn - 1;
+    }
+  }
+  if (result.legacyAccountRanges.length === 0 && accountHeaderIndex >= 0) {
+    const startColumn = matrix[accountHeaderIndex].findIndex((value) =>
+      /^\*?\s*account\s+code$/i.test(cleanText(value)),
+    );
+    const rangeHeader = matrix.slice(accountHeaderIndex + 1, 12).find((row) =>
+      /^from$/i.test(cleanText(row[startColumn])) &&
+      /^to$/i.test(cleanText(row[startColumn + 1])),
+    );
+    // This unlabeled column can hold a list of the range endpoints.
+    if (rangeHeader && startColumn > 0 && !cleanText(rangeHeader[startColumn - 1])) {
+      result.accountRangeSummaryColumn = startColumn - 1;
+    }
+    for (let columnIndex = startColumn;
+      /^from$/i.test(cleanText(rangeHeader?.[columnIndex])) &&
+      /^to$/i.test(cleanText(rangeHeader?.[columnIndex + 1]));
+      columnIndex += 2) {
+      result.legacyAccountRanges.push([columnIndex, columnIndex + 1]);
+    }
   }
 
   return result;
@@ -768,20 +804,27 @@ const detectRows = (
       style,
       original,
     );
-    const rawDept = linkedMappingColumns.dept >= 0
-      ? cleanMappingValue(sourceRow[linkedMappingColumns.dept])
-      : (linkedMappingColumns.legacyDeptColumns || [])
+    const deptColumn = linkedMappingColumns.dept;
+    const useDeptBlock = deptColumn < 0 || deptColumn === linkedMappingColumns.deptSummaryColumn;
+    const deptCodes = useDeptBlock
+      ? (linkedMappingColumns.legacyDeptColumns || [])
           .map((columnIndex) => cleanMappingValue(sourceRow[columnIndex]))
-          .filter(Boolean).join(', ');
-    const rawAccCodes = linkedMappingColumns.accCodes >= 0
-      ? cleanMappingValue(sourceRow[linkedMappingColumns.accCodes])
-      : (linkedMappingColumns.legacyAccountRanges || [])
+      : [];
+    const rawDept = [...deptCodes, cleanMappingValue(sourceRow[deptColumn])]
+      .filter((value) => /[^,;|\s]/.test(value)).join(", ");
+    const accountColumn = linkedMappingColumns.accCodes;
+    const useAccountRanges =
+      accountColumn < 0 || accountColumn === linkedMappingColumns.accountRangeSummaryColumn;
+    const accountRanges = useAccountRanges
+      ? (linkedMappingColumns.legacyAccountRanges || [])
           .map(([fromIndex, toIndex]) => {
             const from = cleanMappingValue(sourceRow[fromIndex]);
             const to = cleanMappingValue(sourceRow[toIndex]);
             return from && to && from !== to ? `${from}-${to}` : from || to;
           })
-          .filter(Boolean).join(', ');
+      : [];
+    const rawAccCodes = [...accountRanges, cleanMappingValue(sourceRow[accountColumn])]
+      .filter(Boolean).join(", ");
     const deptResolution = resolveLinkedMappingValue(
       rawDept,
       mappingCatalogs.depts,
