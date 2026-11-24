@@ -8,7 +8,7 @@ export default defineConfig({
   base: '/financial/',
   server: {
     proxy: {
-      '/Carmen.Api2': {
+      '/Carmen.Api': {
         target: 'https://dev.carmen4.com',
         changeOrigin: true,
       },
