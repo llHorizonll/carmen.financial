@@ -1832,7 +1832,7 @@ export default function App({ onLogout = null }) {
       ) : null}
 
       <main
-        className={`flex min-w-0 flex-1 flex-col ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden"}`}
+        className={`flex min-w-0 flex-1 flex-col ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden print:overflow-visible"}`}
       >
         <header className="w-full border-b border-border bg-card/95 backdrop-blur print:hidden">
           <div className="flex items-center justify-between gap-2 px-2 py-2.5 sm:gap-3 sm:px-4">
@@ -2370,7 +2370,7 @@ export default function App({ onLogout = null }) {
         )}
 
         <div
-          className={`min-h-0 flex-1 ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden"} ${mainContentPaddingClass}`}
+          className={`min-h-0 flex-1 ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden print:overflow-visible"} ${mainContentPaddingClass}`}
         >
           <div className={`${mainContentWidthClass} ${activeTabMotionClass}`}>
             {visibleActiveTab === "report" && (masterDataError || reportCatalogError) && reports.length === 0 ? (
