@@ -12,16 +12,28 @@ import {
   FolderPlus,
   GripVertical,
   Loader2,
+  Pin,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
+import { HStack } from '@astryxdesign/core/Stack';
 import { Button } from '@/components/ui/button.jsx';
 import { Input } from '@/components/ui/input.jsx';
 import { reportKey } from '../hooks/useBusinessUnitReports.js';
 import { useTranslation } from '@/lib/i18n.js';
 
 export const DEFAULT_REPORT_GROUPS = ['P&L Report', 'BL Report', 'Daily Report'];
+const reportNameCollator = new Intl.Collator(undefined, { numeric: true });
+
+const loadPinnedReport = (storageKey) => {
+  if (!storageKey) return null;
+  try {
+    return window.localStorage.getItem(`${storageKey}:pinned_report`);
+  } catch {
+    return null;
+  }
+};
 
 // Earlier builds saved default folders with the word "Group"; fold them into the current names.
 const LEGACY_GROUP_NAMES = {
@@ -79,6 +91,8 @@ function ReportFolder({
   draggedKey,
   isOpen,
   onToggleOpen,
+  pinnedKey,
+  onTogglePin,
 }) {
   const t = useTranslation();
   const contentId = useId();
@@ -157,37 +171,50 @@ function ReportFolder({
                 const key = reportKey(report);
                 const isCurrent = currentKey === key;
                 const isDragged = draggedKey === key;
+                const isPinned = pinnedKey === String(key);
+                const pinLabel = `${t(isPinned ? 'Unpin report' : 'Pin report')} ${report.name}`;
                 return (
-                  <Button
-                    key={key}
-                    variant="ghost"
-                    draggable={Boolean(onMove) && !busy}
-                    onDragStart={(event) => startReportDrag(event, report)}
-                    onDragEnd={endReportDrag}
-                    aria-current={isCurrent ? 'page' : undefined}
-                    aria-label={report.name}
-                    title={report.name}
-                    onClick={() => onSelect(key)}
-                    className={`group/report h-8 w-full min-w-0 justify-start gap-2 overflow-hidden rounded-md px-2 text-left text-sm font-normal ${
-                      isCurrent
-                        ? 'bg-primary font-medium text-primary-foreground hover:bg-primary hover:text-primary-foreground'
-                        : 'text-foreground/85 hover:bg-sidebar-accent hover:text-foreground'
-                    } ${isDragged ? 'opacity-40' : ''}`}
-                  >
-                    <FileText
-                      aria-hidden="true"
-                      className={`size-4 shrink-0 ${isCurrent ? 'text-primary-foreground' : 'text-muted-foreground'}`}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{report.name}</span>
-                    {onMove && (
-                      <GripVertical
+                  <HStack key={key} gap={0.5} vAlign="center">
+                    <Button
+                      variant="ghost"
+                      draggable={Boolean(onMove) && !busy}
+                      onDragStart={(event) => startReportDrag(event, report)}
+                      onDragEnd={endReportDrag}
+                      aria-current={isCurrent ? 'page' : undefined}
+                      aria-label={report.name}
+                      title={report.name}
+                      onClick={() => onSelect(key)}
+                      className={`group/report h-8 min-w-0 flex-1 justify-start gap-2 overflow-hidden rounded-md px-2 text-left text-sm font-normal ${
+                        isCurrent
+                          ? 'bg-primary font-medium text-primary-foreground hover:bg-primary hover:text-primary-foreground'
+                          : 'text-foreground/85 hover:bg-sidebar-accent hover:text-foreground'
+                      } ${isDragged ? 'opacity-40' : ''}`}
+                    >
+                      <FileText
                         aria-hidden="true"
-                        className={`size-3.5 shrink-0 cursor-grab opacity-0 group-hover/report:opacity-100 group-focus-visible/report:opacity-100 active:cursor-grabbing ${
-                          isCurrent ? 'text-primary-foreground/70' : 'text-muted-foreground'
-                        }`}
+                        className={`size-4 shrink-0 ${isCurrent ? 'text-primary-foreground' : 'text-muted-foreground'}`}
                       />
-                    )}
-                  </Button>
+                      <span className="min-w-0 flex-1 truncate">{report.name}</span>
+                      {onMove && (
+                        <GripVertical
+                          aria-hidden="true"
+                          className={`size-3.5 shrink-0 cursor-grab opacity-0 group-hover/report:opacity-100 group-focus-visible/report:opacity-100 active:cursor-grabbing ${
+                            isCurrent ? 'text-primary-foreground/70' : 'text-muted-foreground'
+                          }`}
+                        />
+                      )}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={pinLabel}
+                      title={pinLabel}
+                      onClick={() => onTogglePin(String(key))}
+                      className={`size-7 shrink-0 ${isPinned ? 'text-primary' : 'text-muted-foreground'}`}
+                    >
+                      <Pin aria-hidden="true" className={`size-3.5 ${isPinned ? 'fill-current' : ''}`} />
+                    </Button>
+                  </HStack>
                 );
               })
             )}
@@ -215,6 +242,7 @@ export default function ReportGroupNavigation({
   const [isCreatingGroup, setIsCreatingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [customGroups, setCustomGroups] = useState(() => loadCustomGroups(storageKey));
+  const [pinnedKey, setPinnedKey] = useState(() => loadPinnedReport(storageKey));
   const [folderOpenMap, setFolderOpenMap] = useState({});
 
   const draggedReport = useRef(null);
@@ -223,6 +251,7 @@ export default function ReportGroupNavigation({
 
   useEffect(() => {
     setCustomGroups(loadCustomGroups(storageKey));
+    setPinnedKey(loadPinnedReport(storageKey));
   }, [storageKey]);
 
   useEffect(() => () => {
@@ -239,8 +268,25 @@ export default function ReportGroupNavigation({
       if (!map.has(name)) map.set(name, []);
       map.get(name).push(report);
     });
+    for (const items of map.values()) {
+      items.sort((left, right) =>
+        Number(String(reportKey(right)) === pinnedKey) - Number(String(reportKey(left)) === pinnedKey)
+        || reportNameCollator.compare(left.name ?? '', right.name ?? ''),
+      );
+    }
     return map;
-  }, [reports, customGroups]);
+  }, [reports, customGroups, pinnedKey]);
+
+  const handleTogglePin = (key) => {
+    const nextKey = key === pinnedKey ? null : key;
+    setPinnedKey(nextKey);
+    if (!storageKey) return;
+    try {
+      const pinStorageKey = `${storageKey}:pinned_report`;
+      if (nextKey === null) window.localStorage.removeItem(pinStorageKey);
+      else window.localStorage.setItem(pinStorageKey, nextKey);
+    } catch {}
+  };
 
   const filteredGroups = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -494,6 +540,8 @@ export default function ReportGroupNavigation({
               name={name}
               items={filteredGroups.get(name) || []}
               currentKey={currentKey}
+              pinnedKey={pinnedKey}
+              onTogglePin={handleTogglePin}
               onSelect={onSelect}
               busy={busy}
               onMove={onMoveReport ? move : null}
