@@ -571,12 +571,31 @@ describe('App shell', { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close getting started guide' }));
     expect(screen.queryByRole('dialog', { name: 'Choose a report' })).not.toBeInTheDocument();
 
+    const initialReportCalls = reportApiMocks.fetchCarmenReportData.mock.calls.length;
+    const initialYear = String(new Date().getFullYear());
+    const nextYear = String(Number(initialYear) + 1);
+    const initialMasterData = await reportApiMocks.fetchCarmenMasterData.mock.results[0].value;
+    const nextPeriodLabel = `P2 - February 28, ${nextYear}`;
+    reportApiMocks.fetchCarmenMasterData.mockResolvedValueOnce({
+      ...initialMasterData,
+      periods: [{ id: '2', label: nextPeriodLabel, date: `${nextYear}-02-28` }],
+    });
+    const yearInput = screen.getByDisplayValue(initialYear);
+    fireEvent.change(yearInput, { target: { value: nextYear } });
+    expect(await screen.findByText(nextPeriodLabel)).toBeInTheDocument();
+    expect(reportApiMocks.fetchCarmenReportData).toHaveBeenCalledTimes(initialReportCalls);
+    expect(screen.queryByRole('dialog', { name: 'Loading report data' })).not.toBeInTheDocument();
+
     const resolveApply = [];
     reportApiMocks.fetchCarmenReportData.mockImplementation(() => new Promise((resolve) => {
       resolveApply.push(resolve);
     }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     expect(await screen.findByRole('dialog', { name: 'Loading report data' })).toBeInTheDocument();
+    expect(reportApiMocks.fetchCarmenReportData).toHaveBeenCalledTimes(initialReportCalls + 1);
+    expect(reportApiMocks.fetchCarmenReportData).toHaveBeenLastCalledWith(
+      expect.objectContaining({ year: nextYear, period: '2' }),
+    );
     expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
     resolveApply.forEach((resolve) => resolve({ actualRows: [], budgetRows: [] }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Loading report data' })).not.toBeInTheDocument());

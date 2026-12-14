@@ -2,6 +2,7 @@ import { useTranslation, getLocale } from "@/lib/i18n.js";
 import React, {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -261,6 +262,7 @@ const BUDGET_COLUMN_TYPES = new Set([
   "YTDBG",
 ]);
 const createCurrentYearValue = () => new Date().getFullYear().toString();
+const EMPTY_PERIOD_OPTIONS = [];
 const parseSelectedItems = (value) =>
   String(value || "")
     .split(",")
@@ -421,7 +423,7 @@ export default function App({ onLogout = null }) {
   const [apiMasterData, setApiMasterData] = useState(INITIAL_MASTER_DATA);
   const masterData = apiConfigured ? apiMasterData : localMasterData;
   const setMasterData = apiConfigured ? setApiMasterData : setLocalMasterData;
-  const [periodOptions, setPeriodOptions] = useState([]);
+  const [periodOptionsByYear, setPeriodOptionsByYear] = useState({});
   const [budgetRevisionOptions, setBudgetRevisionOptions] = useState([]);
   const [reportOptions, setReportOptions] = useState(DEFAULT_REPORT_OPTIONS);
   const [masterDataError, setMasterDataError] = useState(null);
@@ -449,6 +451,8 @@ export default function App({ onLogout = null }) {
   const [appliedYear, setAppliedYear] = useState(createCurrentYearValue);
   const [appliedPeriod, setAppliedPeriod] = useState("2");
   const [appliedRevision, setAppliedRevision] = useState("0");
+  const periodOptions = periodOptionsByYear[appliedYear] ?? EMPTY_PERIOD_OPTIONS;
+  const draftPeriodOptions = periodOptionsByYear[globalYear] ?? EMPTY_PERIOD_OPTIONS;
 
   const [engineData, setEngineData] = useState([]);
   const [budgetData, setBudgetData] = useState([]);
@@ -551,7 +555,7 @@ export default function App({ onLogout = null }) {
     latestReportDataRequestRef.current += 1;
     loadedReportDataRef.current = null;
     setLoadedTenant(null); setEngineData([]); setBudgetData([]); setApiDimensions({});
-    setMasterData(INITIAL_MASTER_DATA); setPeriodOptions([]); setBudgetRevisionOptions([]);
+    setMasterData(INITIAL_MASTER_DATA); setPeriodOptionsByYear({}); setBudgetRevisionOptions([]);
     setGlobalDepts([]); setAppliedDepts([]); setMasterDataError(null);
   }, [businessUnitsEnabled, activeTenant, setMasterData]);
 
@@ -621,12 +625,13 @@ export default function App({ onLogout = null }) {
       deptIds,
       day = "",
       source = "report",
+      fiscalPeriods = periodOptions,
     } = {}) => {
       if (!apiConfigured || !activeReport?.id || !tenantContextReady) return null;
 
       if (activeReportUsesDayFilter && String(day || "").trim()) {
         const dayNumber = Number.parseInt(day, 10);
-        const selectedPeriod = periodOptions.find(
+        const selectedPeriod = fiscalPeriods.find(
           (option) => String(option.id) === String(period),
         );
         const referenceDate = selectedPeriod?.date
@@ -699,6 +704,13 @@ export default function App({ onLogout = null }) {
     [apiConfigured, activeReport, activeTenant, tenantContextReady, activeReportUsesDayFilter, periodOptions, onLogout],
   );
 
+  const loadAppliedPeriodsForNewTenant = useEffectEvent(() => {
+    if (!businessUnitsEnabled || tenantContextReady || appliedYear === globalYear) return null;
+    return fetchCarmenMasterData({ year: appliedYear, ...context }).then(
+      (data) => ({ year: appliedYear, periods: data.periods || EMPTY_PERIOD_OPTIONS }),
+    );
+  });
+
   useEffect(() => {
     if (!apiConfigured || !/^\d{4}$/.test(String(globalYear))) return;
     if (businessUnitsEnabled && !activeTenant) return;
@@ -710,9 +722,10 @@ export default function App({ onLogout = null }) {
     const loadCarmenMasterData = async () => {
       setIsMasterDataLoading(true);
       try {
-        const [apiData, dimensions] = await Promise.all([
+        const [apiData, dimensions, appliedPeriods] = await Promise.all([
           fetchCarmenMasterData({ year: globalYear, ...context }),
           businessUnitsEnabled ? fetchCarmenDimensions(context) : fetchCarmenDimensions().catch(() => ({})),
+          loadAppliedPeriodsForNewTenant(),
         ]);
         if (isCancelled) return;
 
@@ -722,7 +735,11 @@ export default function App({ onLogout = null }) {
         if (apiData.currentUser) setCurrentUser(apiData.currentUser);
         else if (Array.isArray(apiData.users) && apiData.users.length > 0)
           setCurrentUser(apiData.users[0]);
-        setPeriodOptions(apiData.periods || []);
+        setPeriodOptionsByYear((previous) => ({
+          ...previous,
+          ...(appliedPeriods ? { [appliedPeriods.year]: appliedPeriods.periods } : {}),
+          [masterDataLoadKey]: apiData.periods || EMPTY_PERIOD_OPTIONS,
+        }));
         setBudgetRevisionOptions(apiData.budgetRevisions || []);
         setLoadedTenant(activeTenant);
         setMasterDataError(null);
@@ -823,6 +840,12 @@ export default function App({ onLogout = null }) {
     writeStoredReports(reports);
   }, [reports, reportsLoaded, apiConfigured]);
 
+  const loadAppliedReportData = useEffectEvent(loadReportDataFromApi);
+  const waitingForAppliedPeriods =
+    activeReportUsesDayFilter &&
+    Boolean(String(activeReportDay).trim()) &&
+    periodOptionsByYear[appliedYear] === undefined;
+
   // react-doctor-disable-next-line no-set-state-after-await-in-effect -- Cleanup flips isCancelled before any late request can update effect-owned notice state.
   useEffect(() => {
     if (
@@ -832,12 +855,7 @@ export default function App({ onLogout = null }) {
     )
       return;
     if (!tenantContextReady) return;
-    if (
-      activeReportUsesDayFilter &&
-      String(activeReportDay).trim() &&
-      periodOptions.length === 0
-    )
-      return;
+    if (waitingForAppliedPeriods) return;
 
     let isCancelled = false;
     const loadCarmenReportData = async () => {
@@ -847,7 +865,7 @@ export default function App({ onLogout = null }) {
       }
 
       try {
-        await loadReportDataFromApi({
+        await loadAppliedReportData({
           reportId: activeReport.id,
           year: appliedYear,
           period: appliedPeriod,
@@ -876,9 +894,9 @@ export default function App({ onLogout = null }) {
     tenantContextReady,
     activeReportDay,
     activeReportUsesDayFilter,
-    periodOptions,
+    waitingForAppliedPeriods,
     apiConfigured,
-    loadReportDataFromApi,
+    activeReport,
   ]);
 
   const updateActiveReport = (updates) => {
@@ -1040,6 +1058,7 @@ export default function App({ onLogout = null }) {
         revision: nextRevision,
         deptIds: nextDepts,
         day: nextDay,
+        fiscalPeriods: draftPeriodOptions,
       });
     } catch (error) {
       setAlertMsg(error.message || "Unable to load Carmen report data.");
@@ -1340,7 +1359,7 @@ export default function App({ onLogout = null }) {
     [],
   );
   const periodSelectOptions =
-    periodOptions.length > 0 ? periodOptions : defaultPeriodOptions;
+    draftPeriodOptions.length > 0 ? draftPeriodOptions : defaultPeriodOptions;
   const revisionSelectOptions = useMemo(() => {
     const options = new Map([["0", { id: "0", label: "Rev 0" }]]);
     budgetRevisionOptions.forEach((option) =>
@@ -1353,7 +1372,7 @@ export default function App({ onLogout = null }) {
       }),
     );
   }, [budgetRevisionOptions]);
-  const selectedAppliedPeriod = periodSelectOptions.find(
+  const selectedAppliedPeriod = periodOptions.find(
     (option) => String(option.id) === String(appliedPeriod),
   );
   const selectedPeriodCode = `P${String(appliedPeriod).padStart(2, "0")}`;
@@ -2333,7 +2352,7 @@ export default function App({ onLogout = null }) {
                       size="sm"
                       className="h-9 w-full self-end px-3 text-sm sm:w-auto sm:min-w-24 sm:justify-self-start"
                       onClick={handleApplyFilters}
-                      disabled={isLoading}
+                      disabled={isLoading || (globalYear !== appliedYear && isMasterDataLoading && periodOptionsByYear[globalYear] === undefined)}
                     >
                       {isLoading ? (
                         <LoaderCircle className="animate-spin motion-reduce:animate-none" />
