@@ -107,10 +107,43 @@ const isNumericValue = (value) => {
   );
 };
 
+const parseMappingColumns = (value) => {
+  const parts = cleanText(value).split(":");
+  if (parts.length === 1) {
+    const index = excelColumnToIndex(parts[0]);
+    return index >= 0 && index < 16384 ? [index] : [];
+  }
+  if (parts.length !== 2) return [];
+  const [start, end] = parts.map(excelColumnToIndex);
+  if (start < 0 || end < start || end >= 16384) return [];
+  return Array.from({ length: end - start + 1 }, (_, offset) => start + offset);
+};
+
+const parseAccountMappingColumns = (value) => {
+  const references = cleanText(value).split(",").map((reference) => reference.trim());
+  if (references.length === 1) return { columns: parseMappingColumns(value), pairs: [] };
+
+  const selections = references.map(parseMappingColumns);
+  if (selections.every((columns) => columns.length === 1) &&
+      references.every((reference) => !reference.includes(":"))) {
+    const indexes = selections.flat();
+    const start = excelIndexToColumn(Math.min(...indexes));
+    const end = excelIndexToColumn(Math.max(...indexes));
+    return { columns: parseMappingColumns(`${start}:${end}`), pairs: [] };
+  }
+  if (selections.every((columns) => columns.length >= 2)) {
+    const pairs = selections.map((columns) => [columns[0], columns.at(-1)]);
+    return { columns: pairs.flat().sort((a, b) => a - b), pairs };
+  }
+  return { columns: [], pairs: [] };
+};
+
 const detectLinkedMappingColumns = (matrix, options = {}) => {
+  const deptColumns = parseMappingColumns(options.deptMappingColumn);
+  const { columns: accountColumns, pairs: accountPairs } = parseAccountMappingColumns(options.accountMappingColumn);
   const result = {
-    dept: excelColumnToIndex(options.deptMappingColumn),
-    accCodes: excelColumnToIndex(options.accountMappingColumn),
+    dept: deptColumns[0] ?? -1,
+    accCodes: accountColumns[0] ?? -1,
     headerRow: toPositiveInteger(options.mappingHeaderRow),
   };
   const configuredHeaderIndex = result.headerRow ? result.headerRow - 1 : null;
@@ -193,6 +226,9 @@ const detectLinkedMappingColumns = (matrix, options = {}) => {
     }
   }
 
+  result.deptColumns = deptColumns.length ? deptColumns : [result.dept].filter((index) => index >= 0);
+  result.accountColumns = accountColumns.length ? accountColumns : [result.accCodes].filter((index) => index >= 0);
+  result.accountPairs = accountPairs;
   return result;
 };
 
@@ -851,25 +887,30 @@ const detectRows = (
       original,
     );
     const deptColumn = linkedMappingColumns.dept;
-    const useDeptBlock = deptColumn < 0 || deptColumn === linkedMappingColumns.deptSummaryColumn;
+    const deptColumns = linkedMappingColumns.deptColumns || [];
+    const useDeptBlock = deptColumns.length <= 1 &&
+      (deptColumn < 0 || deptColumn === linkedMappingColumns.deptSummaryColumn);
     const deptCodes = useDeptBlock
       ? (linkedMappingColumns.legacyDeptColumns || [])
           .map((columnIndex) => cleanMappingValue(sourceRow[columnIndex]))
       : [];
-    const rawDept = [...deptCodes, cleanMappingValue(sourceRow[deptColumn])]
+    const rawDept = [...deptCodes, ...deptColumns.map((index) => cleanMappingValue(sourceRow[index]))]
       .filter((value) => /[^,;|\s]/.test(value)).join(", ");
     const accountColumn = linkedMappingColumns.accCodes;
-    const useAccountRanges =
-      accountColumn < 0 || accountColumn === linkedMappingColumns.accountRangeSummaryColumn;
-    const accountRanges = useAccountRanges
-      ? (linkedMappingColumns.legacyAccountRanges || [])
-          .map(([fromIndex, toIndex]) => {
-            const from = cleanMappingValue(sourceRow[fromIndex]);
-            const to = cleanMappingValue(sourceRow[toIndex]);
-            return from && to && from !== to ? `${from}-${to}` : from || to;
-          })
-      : [];
-    const rawAccCodes = [...accountRanges, cleanMappingValue(sourceRow[accountColumn])]
+    const accountColumns = linkedMappingColumns.accountColumns || [];
+    const useAccountRanges = accountColumns.length <= 1 &&
+      (accountColumn < 0 || accountColumn === linkedMappingColumns.accountRangeSummaryColumn);
+    const accountPairs = linkedMappingColumns.accountPairs || [];
+    const rangeColumns = useAccountRanges ? linkedMappingColumns.legacyAccountRanges || [] : accountPairs;
+    const accountRanges = rangeColumns.map(([fromIndex, toIndex]) => {
+      const from = cleanMappingValue(sourceRow[fromIndex]);
+      const to = cleanMappingValue(sourceRow[toIndex]);
+      return from && to && from !== to ? `${from}-${to}` : from || to;
+    });
+    const accountCodes = accountPairs.length
+      ? []
+      : accountColumns.map((index) => cleanMappingValue(sourceRow[index]));
+    const rawAccCodes = [...accountRanges, ...accountCodes]
       .filter(Boolean).join(", ");
     const deptResolution = resolveLinkedMappingValue(
       rawDept,
@@ -1022,14 +1063,12 @@ const getImportConfigIssues = ({
     errors.push("First report column cannot be after last report column.");
   }
 
-  [
-    ["deptMappingColumn", "Department mapping column"],
-    ["accountMappingColumn", "Account mapping column"],
-  ].forEach(([field, label]) => {
-    if (cleanText(config[field]) && excelColumnToIndex(config[field]) < 0) {
-      errors.push(`${label} must be a valid Excel column or left blank.`);
-    }
-  });
+  if (cleanText(config.deptMappingColumn) && !parseMappingColumns(config.deptMappingColumn).length) {
+    errors.push("Department mapping column must be an Excel column or an ascending range (e.g. AA:AE), or left blank.");
+  }
+  if (cleanText(config.accountMappingColumn) && !parseAccountMappingColumns(config.accountMappingColumn).columns.length) {
+    errors.push("Account mapping must be an Excel column, a range, a list of columns, or From/To pairs (e.g. AG:AH, AK:AL).");
+  }
 
   const mappingHeaderRow = toPositiveInteger(config.mappingHeaderRow);
   if (cleanText(config.mappingHeaderRow) && !mappingHeaderRow) {
@@ -1037,15 +1076,14 @@ const getImportConfigIssues = ({
       "Mapping header row must be a positive whole number or left blank.",
     );
   }
-  if (
-    linkedMappingColumns.dept >= 0 &&
-    linkedMappingColumns.dept === linkedMappingColumns.accCodes
-  ) {
+  const { deptColumns, accountColumns } = linkedMappingColumns;
+  const accountColumnSet = new Set(accountColumns);
+  if (deptColumns.some((index) => accountColumnSet.has(index))) {
     errors.push("Department and account mappings cannot use the same column.");
   }
   if (
-    descriptionColumn === linkedMappingColumns.dept ||
-    descriptionColumn === linkedMappingColumns.accCodes
+    deptColumns.includes(descriptionColumn) ||
+    accountColumnSet.has(descriptionColumn)
   ) {
     errors.push("Description and mapping columns must be different.");
   }
@@ -1054,19 +1092,19 @@ const getImportConfigIssues = ({
     const headerRow = matrix[mappingHeaderRow - 1] || [];
     [
       [
-        linkedMappingColumns.dept,
+        deptColumns,
         LINKED_MAPPING_HEADERS.dept,
         "Dept Code (Linked)",
       ],
       [
-        linkedMappingColumns.accCodes,
+        accountColumns,
         LINKED_MAPPING_HEADERS.accCodes,
         "Account Code (Linked)",
       ],
-    ].forEach(([columnIndex, pattern, label]) => {
+    ].forEach(([columns, pattern, label]) => {
       if (
-        columnIndex >= 0 &&
-        !pattern.test(cleanText(headerRow[columnIndex]))
+        columns.length === 1 &&
+        !pattern.test(cleanText(headerRow[columns[0]]))
       ) {
         warnings.push(
           `${label} was not found on mapping header row ${mappingHeaderRow}.`,
@@ -1120,8 +1158,8 @@ export const analyzeExcelSheet = (
   const linkedMappingColumns = detectLinkedMappingColumns(matrix, options);
   const dimensionMappingColumns = detectDimensionMappingColumns(matrix);
   const excludedMappingColumns = new Set([
-    linkedMappingColumns.dept,
-    linkedMappingColumns.accCodes,
+    ...linkedMappingColumns.deptColumns,
+    ...linkedMappingColumns.accountColumns,
     ...(linkedMappingColumns.legacyAccountRanges || []).flat(),
     ...(linkedMappingColumns.legacyDeptColumns || []),
     dimensionMappingColumns.fieldName,
