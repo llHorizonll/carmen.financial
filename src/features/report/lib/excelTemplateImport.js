@@ -108,10 +108,43 @@ const isNumericValue = (value) => {
   );
 };
 
+const parseMappingColumns = (value) => {
+  const parts = cleanText(value).split(":");
+  if (parts.length === 1) {
+    const index = excelColumnToIndex(parts[0]);
+    return index >= 0 && index < 16384 ? [index] : [];
+  }
+  if (parts.length !== 2) return [];
+  const [start, end] = parts.map(excelColumnToIndex);
+  if (start < 0 || end < start || end >= 16384) return [];
+  return Array.from({ length: end - start + 1 }, (_, offset) => start + offset);
+};
+
+const parseAccountMappingColumns = (value) => {
+  const references = cleanText(value).split(",").map((reference) => reference.trim());
+  if (references.length === 1) return { columns: parseMappingColumns(value), pairs: [] };
+
+  const selections = references.map(parseMappingColumns);
+  if (selections.every((columns) => columns.length === 1) &&
+      references.every((reference) => !reference.includes(":"))) {
+    const indexes = selections.flat();
+    const start = excelIndexToColumn(Math.min(...indexes));
+    const end = excelIndexToColumn(Math.max(...indexes));
+    return { columns: parseMappingColumns(`${start}:${end}`), pairs: [] };
+  }
+  if (selections.every((columns) => columns.length >= 2)) {
+    const pairs = selections.map((columns) => [columns[0], columns.at(-1)]);
+    return { columns: pairs.flat().sort((a, b) => a - b), pairs };
+  }
+  return { columns: [], pairs: [] };
+};
+
 const detectLinkedMappingColumns = (matrix, options = {}) => {
+  const deptColumns = parseMappingColumns(options.deptMappingColumn);
+  const { columns: accountColumns, pairs: accountPairs } = parseAccountMappingColumns(options.accountMappingColumn);
   const result = {
-    dept: excelColumnToIndex(options.deptMappingColumn),
-    accCodes: excelColumnToIndex(options.accountMappingColumn),
+    dept: deptColumns[0] ?? -1,
+    accCodes: accountColumns[0] ?? -1,
     headerRow: toPositiveInteger(options.mappingHeaderRow),
   };
   const configuredHeaderIndex = result.headerRow ? result.headerRow - 1 : null;
@@ -142,6 +175,9 @@ const detectLinkedMappingColumns = (matrix, options = {}) => {
     row.some((value) => /^dept\s*1$/i.test(cleanText(value))) &&
     row.some((value) => /^from$/i.test(cleanText(value))),
   );
+  const accountHeaderIndex = matrix.slice(0, 12).findIndex((row) =>
+    row.some((value) => /^\*?\s*account\s+code$/i.test(cleanText(value))),
+  );
   result.legacyAccountRanges = [];
   result.legacyDeptColumns = [];
   if (legacyHeader) {
@@ -157,7 +193,43 @@ const detectLinkedMappingColumns = (matrix, options = {}) => {
       if (/^dept\s*\d+$/i.test(cleanText(value))) result.legacyDeptColumns.push(columnIndex);
     });
   }
+  if (result.legacyDeptColumns.length === 0) {
+    const deptHeader = matrix.slice(0, 12).find((row) =>
+      row.some((value) => /^dept\s*1\s+range$/i.test(cleanText(value))),
+    );
+    deptHeader?.forEach((value, columnIndex) => {
+      if (/^dept\s*\d+\s+range$/i.test(cleanText(value))) {
+        result.legacyDeptColumns.push(columnIndex);
+      }
+    });
+    const firstDeptColumn = result.legacyDeptColumns[0];
+    if (firstDeptColumn > 0 && !cleanText(deptHeader[firstDeptColumn - 1])) {
+      result.deptSummaryColumn = firstDeptColumn - 1;
+    }
+  }
+  if (result.legacyAccountRanges.length === 0 && accountHeaderIndex >= 0) {
+    const startColumn = matrix[accountHeaderIndex].findIndex((value) =>
+      /^\*?\s*account\s+code$/i.test(cleanText(value)),
+    );
+    const rangeHeader = matrix.slice(accountHeaderIndex + 1, 12).find((row) =>
+      /^from$/i.test(cleanText(row[startColumn])) &&
+      /^to$/i.test(cleanText(row[startColumn + 1])),
+    );
+    // This unlabeled column can hold a list of the range endpoints.
+    if (rangeHeader && startColumn > 0 && !cleanText(rangeHeader[startColumn - 1])) {
+      result.accountRangeSummaryColumn = startColumn - 1;
+    }
+    for (let columnIndex = startColumn;
+      /^from$/i.test(cleanText(rangeHeader?.[columnIndex])) &&
+      /^to$/i.test(cleanText(rangeHeader?.[columnIndex + 1]));
+      columnIndex += 2) {
+      result.legacyAccountRanges.push([columnIndex, columnIndex + 1]);
+    }
+  }
 
+  result.deptColumns = deptColumns.length ? deptColumns : [result.dept].filter((index) => index >= 0);
+  result.accountColumns = accountColumns.length ? accountColumns : [result.accCodes].filter((index) => index >= 0);
+  result.accountPairs = accountPairs;
   return result;
 };
 
@@ -722,6 +794,52 @@ const importRowFormulas = (rows, sourceRowNumbers, cellMatrix, columns, sourceCo
   });
 };
 
+const importPercentBases = (rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes) => {
+  const rowRefs = new Map();
+  rows.forEach((row, index) => {
+    if (!row.isHeader) rowRefs.set(sourceRowNumbers[index], `R${index + 1}`);
+  });
+
+  const percentColumns = columns.flatMap((column, index) => {
+    if (!column.isPercent) return [];
+    const targetIndex = columns.findIndex((candidate) => candidate.id === column.targetCol);
+    if (targetIndex < 0) return [];
+    return [{
+      sourceIndex: sourceColumnIndexes[index],
+      targetLetter: excelIndexToColumn(sourceColumnIndexes[targetIndex]),
+    }];
+  });
+
+  rows.forEach((row, index) => {
+    if (row.isHeader) return;
+    const sourceRowNumber = sourceRowNumbers[index];
+    let baseRowNumber;
+    for (const { sourceIndex, targetLetter } of percentColumns) {
+      const sourceFormula = cellMatrix[sourceRowNumber - 1]?.[sourceIndex]?.f;
+      if (!sourceFormula) continue;
+      const ratio = sourceFormula.replace(/^=/, "").replace(/\s/g, "").toUpperCase();
+      const guardedRatio = /^IF\((\$?[A-Z]+\$?\d+)=0,0,(.+)\)$/.exec(ratio);
+      let expression = guardedRatio?.[2] ?? ratio.match(/^IFERROR\(([^,]+),0\)$/)?.[1] ?? ratio;
+      if (expression.startsWith("(") && expression.endsWith(")")) expression = expression.slice(1, -1);
+      const match = /^(\$?([A-Z]+)\$?(\d+))(\*100)?\/(\$?([A-Z]+)\$?(\d+))$/.exec(expression);
+      if (!match) return;
+      const [, numerator, numeratorColumn, numeratorRow, scale, denominator, denominatorColumn, denominatorRowText] = match;
+      if (numeratorColumn !== targetLetter || Number(numeratorRow) !== sourceRowNumber || denominatorColumn !== targetLetter) return;
+      if (guardedRatio) {
+        const guard = guardedRatio[1].replace(/\$/g, "");
+        if (!scale || (guard !== numerator.replace(/\$/g, "") && guard !== denominator.replace(/\$/g, ""))) return;
+      } else if (scale) {
+        return;
+      }
+      const denominatorRow = Number(denominatorRowText);
+      // Carmen shares one percent base across all percent columns in a row.
+      if (baseRowNumber !== undefined && baseRowNumber !== denominatorRow) return;
+      baseRowNumber = denominatorRow;
+    }
+    row.percentBase = rowRefs.get(baseRowNumber) ?? "";
+  });
+};
+
 const detectRows = (
   sheetName,
   matrix,
@@ -769,20 +887,32 @@ const detectRows = (
       style,
       original,
     );
-    const rawDept = linkedMappingColumns.dept >= 0
-      ? cleanMappingValue(sourceRow[linkedMappingColumns.dept])
-      : (linkedMappingColumns.legacyDeptColumns || [])
+    const deptColumn = linkedMappingColumns.dept;
+    const deptColumns = linkedMappingColumns.deptColumns || [];
+    const useDeptBlock = deptColumns.length <= 1 &&
+      (deptColumn < 0 || deptColumn === linkedMappingColumns.deptSummaryColumn);
+    const deptCodes = useDeptBlock
+      ? (linkedMappingColumns.legacyDeptColumns || [])
           .map((columnIndex) => cleanMappingValue(sourceRow[columnIndex]))
-          .filter(Boolean).join(', ');
-    const rawAccCodes = linkedMappingColumns.accCodes >= 0
-      ? cleanMappingValue(sourceRow[linkedMappingColumns.accCodes])
-      : (linkedMappingColumns.legacyAccountRanges || [])
-          .map(([fromIndex, toIndex]) => {
-            const from = cleanMappingValue(sourceRow[fromIndex]);
-            const to = cleanMappingValue(sourceRow[toIndex]);
-            return from && to && from !== to ? `${from}-${to}` : from || to;
-          })
-          .filter(Boolean).join(', ');
+      : [];
+    const rawDept = [...deptCodes, ...deptColumns.map((index) => cleanMappingValue(sourceRow[index]))]
+      .filter((value) => /[^,;|\s]/.test(value)).join(", ");
+    const accountColumn = linkedMappingColumns.accCodes;
+    const accountColumns = linkedMappingColumns.accountColumns || [];
+    const useAccountRanges = accountColumns.length <= 1 &&
+      (accountColumn < 0 || accountColumn === linkedMappingColumns.accountRangeSummaryColumn);
+    const accountPairs = linkedMappingColumns.accountPairs || [];
+    const rangeColumns = useAccountRanges ? linkedMappingColumns.legacyAccountRanges || [] : accountPairs;
+    const accountRanges = rangeColumns.map(([fromIndex, toIndex]) => {
+      const from = cleanMappingValue(sourceRow[fromIndex]);
+      const to = cleanMappingValue(sourceRow[toIndex]);
+      return from && to && from !== to ? `${from}-${to}` : from || to;
+    });
+    const accountCodes = accountPairs.length
+      ? []
+      : accountColumns.map((index) => cleanMappingValue(sourceRow[index]));
+    const rawAccCodes = [...accountRanges, ...accountCodes]
+      .filter(Boolean).join(", ");
     const deptResolution = resolveLinkedMappingValue(
       rawDept,
       mappingCatalogs.depts,
@@ -934,14 +1064,12 @@ const getImportConfigIssues = ({
     errors.push("First report column cannot be after last report column.");
   }
 
-  [
-    ["deptMappingColumn", "Department mapping column"],
-    ["accountMappingColumn", "Account mapping column"],
-  ].forEach(([field, label]) => {
-    if (cleanText(config[field]) && excelColumnToIndex(config[field]) < 0) {
-      errors.push(`${label} must be a valid Excel column or left blank.`);
-    }
-  });
+  if (cleanText(config.deptMappingColumn) && !parseMappingColumns(config.deptMappingColumn).length) {
+    errors.push("Department mapping column must be an Excel column or an ascending range (e.g. AA:AE), or left blank.");
+  }
+  if (cleanText(config.accountMappingColumn) && !parseAccountMappingColumns(config.accountMappingColumn).columns.length) {
+    errors.push("Account mapping must be an Excel column, a range, a list of columns, or From/To pairs (e.g. AG:AH, AK:AL).");
+  }
 
   const mappingHeaderRow = toPositiveInteger(config.mappingHeaderRow);
   if (cleanText(config.mappingHeaderRow) && !mappingHeaderRow) {
@@ -949,15 +1077,14 @@ const getImportConfigIssues = ({
       "Mapping header row must be a positive whole number or left blank.",
     );
   }
-  if (
-    linkedMappingColumns.dept >= 0 &&
-    linkedMappingColumns.dept === linkedMappingColumns.accCodes
-  ) {
+  const { deptColumns, accountColumns } = linkedMappingColumns;
+  const accountColumnSet = new Set(accountColumns);
+  if (deptColumns.some((index) => accountColumnSet.has(index))) {
     errors.push("Department and account mappings cannot use the same column.");
   }
   if (
-    descriptionColumn === linkedMappingColumns.dept ||
-    descriptionColumn === linkedMappingColumns.accCodes
+    deptColumns.includes(descriptionColumn) ||
+    accountColumnSet.has(descriptionColumn)
   ) {
     errors.push("Description and mapping columns must be different.");
   }
@@ -966,19 +1093,19 @@ const getImportConfigIssues = ({
     const headerRow = matrix[mappingHeaderRow - 1] || [];
     [
       [
-        linkedMappingColumns.dept,
+        deptColumns,
         LINKED_MAPPING_HEADERS.dept,
         "Dept Code (Linked)",
       ],
       [
-        linkedMappingColumns.accCodes,
+        accountColumns,
         LINKED_MAPPING_HEADERS.accCodes,
         "Account Code (Linked)",
       ],
-    ].forEach(([columnIndex, pattern, label]) => {
+    ].forEach(([columns, pattern, label]) => {
       if (
-        columnIndex >= 0 &&
-        !pattern.test(cleanText(headerRow[columnIndex]))
+        columns.length === 1 &&
+        !pattern.test(cleanText(headerRow[columns[0]]))
       ) {
         warnings.push(
           `${label} was not found on mapping header row ${mappingHeaderRow}.`,
@@ -1032,8 +1159,8 @@ export const analyzeExcelSheet = (
   const linkedMappingColumns = detectLinkedMappingColumns(matrix, options);
   const dimensionMappingColumns = detectDimensionMappingColumns(matrix);
   const excludedMappingColumns = new Set([
-    linkedMappingColumns.dept,
-    linkedMappingColumns.accCodes,
+    ...linkedMappingColumns.deptColumns,
+    ...linkedMappingColumns.accountColumns,
     ...(linkedMappingColumns.legacyAccountRanges || []).flat(),
     ...(linkedMappingColumns.legacyDeptColumns || []),
     dimensionMappingColumns.fieldName,
@@ -1070,6 +1197,7 @@ export const analyzeExcelSheet = (
     options,
   );
   importRowFormulas(rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes);
+  importPercentBases(rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes);
   const populatedRows = new Set();
   const populatedColumns = new Set();
   const reportColumnIndexes = new Set(sourceColumnIndexes);

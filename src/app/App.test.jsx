@@ -573,12 +573,31 @@ describe('App shell', { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close getting started guide' }));
     expect(screen.queryByRole('dialog', { name: 'Choose a report' })).not.toBeInTheDocument();
 
+    const initialReportCalls = reportApiMocks.fetchCarmenReportData.mock.calls.length;
+    const initialYear = String(new Date().getFullYear());
+    const nextYear = String(Number(initialYear) + 1);
+    const initialMasterData = await reportApiMocks.fetchCarmenMasterData.mock.results[0].value;
+    const nextPeriodLabel = `P2 - February 28, ${nextYear}`;
+    reportApiMocks.fetchCarmenMasterData.mockResolvedValueOnce({
+      ...initialMasterData,
+      periods: [{ id: '2', label: nextPeriodLabel, date: `${nextYear}-02-28` }],
+    });
+    const yearInput = screen.getByDisplayValue(initialYear);
+    fireEvent.change(yearInput, { target: { value: nextYear } });
+    expect(await screen.findByText(nextPeriodLabel)).toBeInTheDocument();
+    expect(reportApiMocks.fetchCarmenReportData).toHaveBeenCalledTimes(initialReportCalls);
+    expect(screen.queryByRole('dialog', { name: 'Loading report data' })).not.toBeInTheDocument();
+
     const resolveApply = [];
     reportApiMocks.fetchCarmenReportData.mockImplementation(() => new Promise((resolve) => {
       resolveApply.push(resolve);
     }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     expect(await screen.findByRole('dialog', { name: 'Loading report data' })).toBeInTheDocument();
+    expect(reportApiMocks.fetchCarmenReportData).toHaveBeenCalledTimes(initialReportCalls + 1);
+    expect(reportApiMocks.fetchCarmenReportData).toHaveBeenLastCalledWith(
+      expect.objectContaining({ year: nextYear, period: '2' }),
+    );
     expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
     resolveApply.forEach((resolve) => resolve({ actualRows: [], budgetRows: [] }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Loading report data' })).not.toBeInTheDocument());
@@ -1290,7 +1309,14 @@ describe('App shell', { timeout: 20_000 }, () => {
     { dept: '101', otherDept: '102', otherDimension: 'A', shouldConfirm: false },
     { dept: '101', otherDept: '101', otherDimension: 'A', shouldConfirm: true },
     { dept: '101, 102', otherDept: '102', otherDimension: 'A', shouldConfirm: true },
-  ])('persists shared account mappings for dept $dept / $otherDept and dimension "$otherDimension" without clearing disjoint rows', async ({ otherDimension, shouldConfirm, dept = '', otherDept = '', editingDimension = 'A', deptGroup = '', otherDeptGroup = '' }) => {
+    { initialAccCodes: '4001', initialDimension: '', otherDimension: '', shouldConfirm: false },
+    { initialAccCodes: '4001', initialDimension: 'A, B', otherDimension: '', shouldConfirm: false },
+    { initialAccCodes: '4001', otherDimension: 'A', shouldConfirm: true },
+    { initialAccCodes: '4001', initialDimension: '', otherDimension: 'A', shouldConfirm: true },
+    { initialAccCodes: '4001', initialDimension: 'A', editingDimension: 'A, B', otherDimension: 'B', shouldConfirm: true },
+    { initialAccCodes: '4001', nextAccCodes: '4001, 4002', otherAccCodes: '4001, 4002', otherDimension: '', shouldConfirm: true, remainingAccCodes: '4001' },
+    { initialAccCodes: '4001', dept: '101', nextDept: '102', otherDept: '102', otherDimension: 'A', shouldConfirm: true },
+  ])('persists shared account mappings for dept $dept / $otherDept and dimension "$otherDimension" without clearing disjoint rows', async ({ otherDimension, shouldConfirm, dept = '', nextDept = dept, otherDept = '', editingDimension = 'A', initialDimension = editingDimension, initialAccCodes = '', nextAccCodes = '4001', otherAccCodes = '4001', remainingAccCodes = '', deptGroup = '', otherDeptGroup = '' }) => {
     reportApiMocks.isCarmenApiConfigured.mockReturnValue(true);
     reportApiMocks.getStoredCarmenSession.mockReturnValue({
       user: {
@@ -1333,12 +1359,13 @@ describe('App shell', { timeout: 20_000 }, () => {
       companyProfile: { name: 'Carmen Hotel & Resorts' },
       depts: [{ id: '101', name: 'Restaurant' }, { id: '102', name: 'Banquet' }],
       deptGroups: [{ id: 'RESTAURANT', name: 'Restaurant', deptIds: ['101'] }],
-      accCodes: [{ id: '4001', name: 'Rooms', type: 'I' }],
+      accCodes: [{ id: '4001', name: 'Rooms', type: 'I' }, { id: '4002', name: 'Other revenue', type: 'I' }],
       periods: [],
       budgetRevisions: [],
       groups: { L1: [], L2: [], L3: [], L4: [] },
     });
     reportApiMocks.fetchCarmenReportOptions.mockResolvedValue({});
+    reportApiMocks.fetchCarmenDimensions.mockResolvedValue({ definitions: [{ key: 'dim1', values: ['A', 'B', 'C'] }] });
     reportApiMocks.fetchCarmenReportData.mockResolvedValue({ actualRows: [], budgetRows: [] });
     reportApiMocks.fetchCarmenReports.mockResolvedValue([
       {
@@ -1359,8 +1386,8 @@ describe('App shell', { timeout: 20_000 }, () => {
           { id: 'C1', label: 'Actual', isActive: true, isFormula: false, isPercent: false, yearMode: 'current', periodMode: 'current', type: 'AC', width: '' },
         ],
         rows: [
-          { id: 'r1', desc: 'Rooms', isActive: true, isHeader: false, isTotal: false, dept, deptGroup, groupLevel: 'L4', groups: '', accCodes: '', dim1: editingDimension, percentBase: '', formula: '', indent: 0 },
-          { id: 'r2', desc: 'Duplicate mapping', isActive: true, isHeader: false, isTotal: false, dept: otherDeptGroup ? '' : otherDept, deptGroup: otherDeptGroup, groupLevel: 'L4', groups: '', accCodes: '4001', dim1: otherDimension, percentBase: '', formula: '', indent: 0 },
+          { id: 'r1', desc: 'Rooms', isActive: true, isHeader: false, isTotal: false, dept, deptGroup, groupLevel: 'L4', groups: '', accCodes: initialAccCodes, dim1: initialDimension, percentBase: '', formula: '', indent: 0 },
+          { id: 'r2', desc: 'Duplicate mapping', isActive: true, isHeader: false, isTotal: false, dept: otherDeptGroup ? '' : otherDept, deptGroup: otherDeptGroup, groupLevel: 'L4', groups: '', accCodes: otherAccCodes, dim1: otherDimension, percentBase: '', formula: '', indent: 0 },
           { id: 'r3', desc: 'Separate dimension', isActive: true, isHeader: false, isTotal: false, dept: otherDept, groupLevel: 'L4', groups: '', accCodes: '4001', dim1: 'C', percentBase: '', formula: '', indent: 0 },
         ],
       },
@@ -1378,11 +1405,26 @@ describe('App shell', { timeout: 20_000 }, () => {
     fireEvent.click(within(row).getByTitle('Edit mapping for row r1'));
 
     const accTextarea = screen.getByPlaceholderText('e.g. 4001, 4002');
-    fireEvent.change(accTextarea, { target: { value: '4001' } });
+    fireEvent.change(accTextarea, { target: { value: nextAccCodes } });
+    if (nextDept !== dept) {
+      fireEvent.change(screen.getByPlaceholderText('e.g. 101, 102'), { target: { value: nextDept } });
+    }
+    if (initialDimension !== editingDimension) {
+      fireEvent.click(screen.getByRole('button', { name: /^Dimensions:/ }));
+      fireEvent.click(screen.getByTestId('dropdown-mapping-dim1'));
+      const initialValues = initialDimension.split(',').map(value => value.trim()).filter(Boolean);
+      const nextValues = editingDimension.split(',').map(value => value.trim()).filter(Boolean);
+      for (const value of new Set([...initialValues, ...nextValues])) {
+        if (initialValues.includes(value) !== nextValues.includes(value)) {
+          fireEvent.click(screen.getByTestId(`check-mapping-dim1-${value}`));
+        }
+      }
+      fireEvent.keyDown(screen.getByPlaceholderText('Search dim 1...'), { key: 'Escape' });
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Apply Mapping' }));
     if (shouldConfirm) {
       const preview = screen.getByRole('alertdialog', { name: 'Review mapping changes' });
-      expect(within(preview).getByText('Remove accounts', { exact: false })).toHaveTextContent('4001');
+      expect(within(preview).getByText('Remove accounts', { exact: false })).toHaveTextContent(remainingAccCodes ? '4002' : '4001');
       expect(within(preview).getByText('R2 · Duplicate mapping')).toBeInTheDocument();
       fireEvent.click(within(preview).getByRole('button', { name: 'Cancel', exact: true }));
       expect(screen.getByRole('dialog', { name: 'Edit Mapping' })).toBeInTheDocument();
@@ -1397,8 +1439,8 @@ describe('App shell', { timeout: 20_000 }, () => {
     await waitFor(() => expect(reportApiMocks.saveCarmenReport).toHaveBeenCalledWith(expect.objectContaining({
       id: 'rep-edit-modal',
       rows: [
-        expect.objectContaining({ id: 'r1', dept, accCodes: '4001', dim1: editingDimension, dimensions: editingDimension ? [{ key: 'dim1', value: editingDimension }] : [] }),
-        expect.objectContaining({ id: 'r2', dept: otherDeptGroup ? '' : otherDept, accCodes: shouldConfirm ? '' : '4001', dim1: otherDimension }),
+        expect.objectContaining({ id: 'r1', dept: nextDept, accCodes: nextAccCodes, dim1: editingDimension, dimensions: editingDimension ? [{ key: 'dim1', value: editingDimension }] : [] }),
+        expect.objectContaining({ id: 'r2', dept: otherDeptGroup ? '' : otherDept, accCodes: shouldConfirm ? remainingAccCodes : otherAccCodes, dim1: otherDimension }),
         expect.objectContaining({ id: 'r3', accCodes: '4001', dim1: 'C' }),
       ],
     })));

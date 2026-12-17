@@ -17,6 +17,7 @@ import {
   findBrokenReferences,
   findRowMappingConflicts,
   rowDimensionsOverlap,
+  rowDimensionsAreSubset,
   rowDepartmentsOverlap,
   getRowMappingWarnings,
   deleteRowAndRewriteReferences,
@@ -654,6 +655,16 @@ describe('buildReportData', () => {
     expect(rowDimensionsOverlap({ dim1: 'A' }, {})).toBe(true);
     expect(rowDimensionsOverlap({ dim1: 'A' }, { dim2: 'B' })).toBe(true);
     expect(rowDimensionsOverlap({ dim1: 'A', dim2: 'X' }, { dim1: 'A', dim2: 'Y' })).toBe(false);
+  });
+
+  it('distinguishes narrowing imported dimensions from widening an existing mapping', () => {
+    expect(rowDimensionsAreSubset({ dim1: '[FIT]' }, {})).toBe(true);
+    expect(rowDimensionsAreSubset({ dim1: 'FIT' }, { dimensions: [{ key: 'DIM1', value: '[FIT], WEB' }] })).toBe(true);
+    expect(rowDimensionsAreSubset({ dim1: 'FIT', dim10: 'A' }, { dim1: 'FIT' })).toBe(true);
+    expect(rowDimensionsAreSubset({ dim1: 'FIT, WEB' }, { dim1: 'FIT' })).toBe(false);
+    expect(rowDimensionsAreSubset({}, { dim1: 'FIT' })).toBe(false);
+    expect(rowDimensionsAreSubset({ dim2: 'BF' }, { dim1: 'FIT' })).toBe(false);
+    expect(rowDimensionsAreSubset({ dim1: 'FIT', dim10: 'B' }, { dim1: 'FIT', dim10: 'A' })).toBe(false);
   });
 
   it('supports multiple values per dimension while requiring every dimension field', () => {

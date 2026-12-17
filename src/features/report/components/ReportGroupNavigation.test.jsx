@@ -5,6 +5,29 @@ import ReportGroupNavigation, { getReportGroup } from './ReportGroupNavigation.j
 
 describe('report group navigation', () => {
   beforeEach(() => window.localStorage.clear());
+
+  it('naturally sorts report names within each folder and remembers a pinned report', () => {
+    const numberedReports = [
+      { id: '10', name: '10.IT', reportGroup: 'Operations' },
+      { id: '2', name: '2.Room', reportGroup: 'Operations' },
+      { id: '20', name: '20.Budget', reportGroup: 'Finance' },
+      { id: '3', name: '3.Actual', reportGroup: 'Finance' },
+    ];
+    const navigation = <ReportGroupNavigation reports={numberedReports} onSelect={vi.fn()} storageKey="test_pins" />;
+    const reportNames = () => screen.getAllByRole('button', { name: /^\d+\./ }).map((button) => button.textContent);
+    const { unmount } = render(navigation);
+    expect(reportNames()).toEqual(['2.Room', '10.IT', '3.Actual', '20.Budget']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pin report 10.IT' }));
+    expect(reportNames()).toEqual(['10.IT', '2.Room', '3.Actual', '20.Budget']);
+
+    unmount();
+    render(navigation);
+    expect(reportNames()).toEqual(['10.IT', '2.Room', '3.Actual', '20.Budget']);
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin report 10.IT' }));
+    expect(reportNames()).toEqual(['2.Room', '10.IT', '3.Actual', '20.Budget']);
+  });
+
   it('uses explicit groups and sensible defaults for existing reports', () => {
     expect(getReportGroup({ reportGroup: ' Operations ' })).toBe('Operations');
     expect(getReportGroup({ reportType: 'Daily' })).toBe('Daily Report');

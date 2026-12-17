@@ -2,6 +2,7 @@ import { useTranslation, getLanguage, getLocale } from "@/lib/i18n.js";
 import React, {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -128,6 +129,7 @@ import {
   findBrokenReferences,
   findRowMappingConflicts,
   rowDimensionsOverlap,
+  rowDimensionsAreSubset,
   rowDepartmentsOverlap,
   getLatestCreatedReport,
 } from "../features/report/lib/reportLogic.js";
@@ -259,6 +261,7 @@ const BUDGET_COLUMN_TYPES = new Set([
   "YTDBG",
 ]);
 const createCurrentYearValue = () => new Date().getFullYear().toString();
+const EMPTY_PERIOD_OPTIONS = [];
 const parseSelectedItems = (value) =>
   String(value || "")
     .split(",")
@@ -419,7 +422,7 @@ export default function App({ onLogout = null }) {
   const [apiMasterData, setApiMasterData] = useState(INITIAL_MASTER_DATA);
   const masterData = apiConfigured ? apiMasterData : localMasterData;
   const setMasterData = apiConfigured ? setApiMasterData : setLocalMasterData;
-  const [periodOptions, setPeriodOptions] = useState([]);
+  const [periodOptionsByYear, setPeriodOptionsByYear] = useState({});
   const [budgetRevisionOptions, setBudgetRevisionOptions] = useState([]);
   const [reportOptions, setReportOptions] = useState(DEFAULT_REPORT_OPTIONS);
   const [masterDataError, setMasterDataError] = useState(null);
@@ -447,6 +450,8 @@ export default function App({ onLogout = null }) {
   const [appliedYear, setAppliedYear] = useState(createCurrentYearValue);
   const [appliedPeriod, setAppliedPeriod] = useState("2");
   const [appliedRevision, setAppliedRevision] = useState("0");
+  const periodOptions = periodOptionsByYear[appliedYear] ?? EMPTY_PERIOD_OPTIONS;
+  const draftPeriodOptions = periodOptionsByYear[globalYear] ?? EMPTY_PERIOD_OPTIONS;
 
   const [engineData, setEngineData] = useState([]);
   const [budgetData, setBudgetData] = useState([]);
@@ -559,7 +564,7 @@ export default function App({ onLogout = null }) {
     latestReportDataRequestRef.current += 1;
     loadedReportDataRef.current = null;
     setLoadedTenant(null); setEngineData([]); setBudgetData([]); setApiDimensions({});
-    setMasterData(INITIAL_MASTER_DATA); setPeriodOptions([]); setBudgetRevisionOptions([]);
+    setMasterData(INITIAL_MASTER_DATA); setPeriodOptionsByYear({}); setBudgetRevisionOptions([]);
     setGlobalDepts([]); setAppliedDepts([]); setMasterDataError(null);
   }, [businessUnitsEnabled, activeTenant, setMasterData]);
 
@@ -629,12 +634,13 @@ export default function App({ onLogout = null }) {
       deptIds,
       day = "",
       source = "report",
+      fiscalPeriods = periodOptions,
     } = {}) => {
       if (!apiConfigured || !activeReport?.id || !tenantContextReady) return null;
 
       if (activeReportUsesDayFilter && String(day || "").trim()) {
         const dayNumber = Number.parseInt(day, 10);
-        const selectedPeriod = periodOptions.find(
+        const selectedPeriod = fiscalPeriods.find(
           (option) => String(option.id) === String(period),
         );
         const referenceDate = selectedPeriod?.date
@@ -707,6 +713,13 @@ export default function App({ onLogout = null }) {
     [apiConfigured, activeReport, activeTenant, tenantContextReady, activeReportUsesDayFilter, periodOptions, onLogout],
   );
 
+  const loadAppliedPeriodsForNewTenant = useEffectEvent(() => {
+    if (!businessUnitsEnabled || tenantContextReady || appliedYear === globalYear) return null;
+    return fetchCarmenMasterData({ year: appliedYear, ...context }).then(
+      (data) => ({ year: appliedYear, periods: data.periods || EMPTY_PERIOD_OPTIONS }),
+    );
+  });
+
   useEffect(() => {
     if (!apiConfigured || !/^\d{4}$/.test(String(globalYear))) return;
     if (businessUnitsEnabled && !activeTenant) return;
@@ -718,9 +731,10 @@ export default function App({ onLogout = null }) {
     const loadCarmenMasterData = async () => {
       setIsMasterDataLoading(true);
       try {
-        const [apiData, dimensions] = await Promise.all([
+        const [apiData, dimensions, appliedPeriods] = await Promise.all([
           fetchCarmenMasterData({ year: globalYear, ...context }),
           businessUnitsEnabled ? fetchCarmenDimensions(context) : fetchCarmenDimensions().catch(() => ({})),
+          loadAppliedPeriodsForNewTenant(),
         ]);
         if (isCancelled) return;
 
@@ -730,7 +744,11 @@ export default function App({ onLogout = null }) {
         if (apiData.currentUser) setCurrentUser(apiData.currentUser);
         else if (Array.isArray(apiData.users) && apiData.users.length > 0)
           setCurrentUser(apiData.users[0]);
-        setPeriodOptions(apiData.periods || []);
+        setPeriodOptionsByYear((previous) => ({
+          ...previous,
+          ...(appliedPeriods ? { [appliedPeriods.year]: appliedPeriods.periods } : {}),
+          [masterDataLoadKey]: apiData.periods || EMPTY_PERIOD_OPTIONS,
+        }));
         setBudgetRevisionOptions(apiData.budgetRevisions || []);
         setLoadedTenant(activeTenant);
         setMasterDataError(null);
@@ -831,6 +849,12 @@ export default function App({ onLogout = null }) {
     writeStoredReports(reports);
   }, [reports, reportsLoaded, apiConfigured]);
 
+  const loadAppliedReportData = useEffectEvent(loadReportDataFromApi);
+  const waitingForAppliedPeriods =
+    activeReportUsesDayFilter &&
+    Boolean(String(activeReportDay).trim()) &&
+    periodOptionsByYear[appliedYear] === undefined;
+
   // react-doctor-disable-next-line no-set-state-after-await-in-effect -- Cleanup flips isCancelled before any late request can update effect-owned notice state.
   useEffect(() => {
     if (
@@ -840,12 +864,7 @@ export default function App({ onLogout = null }) {
     )
       return;
     if (!tenantContextReady) return;
-    if (
-      activeReportUsesDayFilter &&
-      String(activeReportDay).trim() &&
-      periodOptions.length === 0
-    )
-      return;
+    if (waitingForAppliedPeriods) return;
 
     let isCancelled = false;
     const loadCarmenReportData = async () => {
@@ -855,7 +874,7 @@ export default function App({ onLogout = null }) {
       }
 
       try {
-        await loadReportDataFromApi({
+        await loadAppliedReportData({
           reportId: activeReport.id,
           year: appliedYear,
           period: appliedPeriod,
@@ -885,9 +904,9 @@ export default function App({ onLogout = null }) {
     tenantContextReady,
     activeReportDay,
     activeReportUsesDayFilter,
-    periodOptions,
+    waitingForAppliedPeriods,
     apiConfigured,
-    loadReportDataFromApi,
+    activeReport,
   ]);
 
   const updateActiveReport = (updates) => {
@@ -1057,6 +1076,7 @@ export default function App({ onLogout = null }) {
         revision: nextRevision,
         deptIds: nextDepts,
         day: nextDay,
+        fiscalPeriods: draftPeriodOptions,
       });
     } catch (error) {
       setReportNotice({ kind: "error", message: error.message || "Unable to load Carmen report data." });
@@ -1357,7 +1377,7 @@ export default function App({ onLogout = null }) {
     [],
   );
   const periodSelectOptions =
-    periodOptions.length > 0 ? periodOptions : defaultPeriodOptions;
+    draftPeriodOptions.length > 0 ? draftPeriodOptions : defaultPeriodOptions;
   const revisionSelectOptions = useMemo(() => {
     const options = new Map([["0", { id: "0", label: "Rev 0" }]]);
     budgetRevisionOptions.forEach((option) =>
@@ -1370,7 +1390,7 @@ export default function App({ onLogout = null }) {
       }),
     );
   }, [budgetRevisionOptions]);
-  const selectedAppliedPeriod = periodSelectOptions.find(
+  const selectedAppliedPeriod = periodOptions.find(
     (option) => String(option.id) === String(appliedPeriod),
   );
   const selectedPeriodCode = `P${String(appliedPeriod).padStart(2, "0")}`;
@@ -1891,7 +1911,7 @@ export default function App({ onLogout = null }) {
       ) : null}
 
       <main
-        className={`flex min-w-0 flex-1 flex-col ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden"}`}
+        className={`flex min-w-0 flex-1 flex-col ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden print:overflow-visible"}`}
       >
         <header className="w-full border-b border-border bg-card/95 backdrop-blur print:hidden">
           <div className="flex items-center justify-between gap-2 px-2 py-2.5 sm:gap-3 sm:px-4">
@@ -2374,7 +2394,7 @@ export default function App({ onLogout = null }) {
                       size="sm"
                       className="h-9 w-full self-end px-3 text-sm hover:bg-primary hover:shadow-sm sm:w-auto sm:min-w-24 sm:justify-self-start pointer-coarse:min-h-11"
                       onClick={handleApplyFilters}
-                      disabled={isLoading}
+                      disabled={isLoading || (globalYear !== appliedYear && isMasterDataLoading && periodOptionsByYear[globalYear] === undefined)}
                     >
                       {isLoading ? (
                         <LoaderCircle className="animate-spin motion-reduce:animate-none" />
@@ -2387,7 +2407,7 @@ export default function App({ onLogout = null }) {
         )}
 
         <div
-          className={`min-h-0 flex-1 ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden"} ${mainContentPaddingClass}`}
+          className={`min-h-0 flex-1 ${visibleActiveTab === "setup" ? "overflow-visible" : "overflow-hidden print:overflow-visible"} ${mainContentPaddingClass}`}
         >
           <div className={`${mainContentWidthClass} ${activeTabMotionClass}`}>
             {visibleActiveTab === "report" && (masterDataError || reportCatalogError) && reports.length === 0 ? (
@@ -2601,24 +2621,29 @@ export default function App({ onLogout = null }) {
               .split(/[;,\n]/)
               .map((code) => code.trim())
               .filter(Boolean);
-            const selectedCodes = new Set(nextAccCodes.map(normalizeAccLookupCode));
             const nextDimensions = dimensionDefinitions
               .map(({ key }) => ({ key, value: String(editingRow[key] || "").trim() }))
               .filter(({ value }) => value);
+            const previousRow = setupReport.rows.find((row) => row.id === editingRow.id);
+            // Imported overlaps can be repaired one row at a time without moving existing accounts.
+            const preservesExistingMapping = previousRow &&
+              ['dept', 'deptGroup', 'groups', 'groupLevel'].every((key) =>
+                String(editingRow[key] || '') === String(previousRow[key] || ''),
+              ) && rowDimensionsAreSubset({ dimensions: nextDimensions }, previousRow);
+            const previousCodes = new Set(String(previousRow?.accCodes || '')
+              .split(/[;,\n]/).map(normalizeAccLookupCode));
+            const selectedCodes = new Set(nextAccCodes.map(normalizeAccLookupCode));
+            const getConflictingCodes = (row) => String(row.accCodes || '')
+              .split(/[;,\n]/).map((code) => code.trim())
+              .filter((code) => selectedCodes.has(normalizeAccLookupCode(code)) &&
+                !(preservesExistingMapping && previousCodes.has(normalizeAccLookupCode(code)) &&
+                  !rowDimensionsAreSubset(row, { dimensions: nextDimensions })));
             const conflictingRows = setupReport.rows.filter((row) =>
               row.id !== editingRow.id &&
               rowDepartmentsOverlap(editingRow, row, masterData) &&
               rowDimensionsOverlap({ ...editingRow, dimensions: nextDimensions }, row) &&
-              String(row.accCodes || "")
-                .split(/[;,\n]/)
-                .some((code) => selectedCodes.has(normalizeAccLookupCode(code.trim()))),
+              getConflictingCodes(row).length > 0,
             );
-            const conflictingCodes = [...new Set(conflictingRows.flatMap((row) =>
-              String(row.accCodes || "")
-                .split(/[;,\n]/)
-                .map((code) => code.trim())
-                .filter((code) => selectedCodes.has(normalizeAccLookupCode(code))),
-            ))];
             const updates = {
               desc: editingRow.desc,
               dept: editingRow.dept,
@@ -2641,7 +2666,7 @@ export default function App({ onLogout = null }) {
                         accCodes: String(row.accCodes || "")
                           .split(/[;,\n]/)
                           .map((code) => code.trim())
-                          .filter((code) => !conflictingCodes.some((conflict) =>
+                          .filter((code) => !getConflictingCodes(row).some((conflict) =>
                             normalizeAccLookupCode(conflict) === normalizeAccLookupCode(code),
                           ))
                           .join(", "),
@@ -2650,7 +2675,7 @@ export default function App({ onLogout = null }) {
               });
               setEditingRow(null);
             };
-            if (conflictingCodes.length) {
+            if (conflictingRows.length) {
               requestConfirmation({
                 title: "Review mapping changes",
                 msg: "These accounts overlap another row's department and dimensions. Moving them will remove them from the rows below.",
@@ -2658,7 +2683,7 @@ export default function App({ onLogout = null }) {
                 details: <MappingConflictPreview targetName={editingRow.desc} rows={conflictingRows.map(row => ({
                   row,
                   reference: `R${setupReport.rows.findIndex(item => item.id === row.id) + 1}`,
-                  codes: String(row.accCodes || '').split(/[;,\n]/).map(code => code.trim()).filter(code => selectedCodes.has(normalizeAccLookupCode(code))),
+                  codes: getConflictingCodes(row),
                 }))} />,
                 onConfirm: applyMapping,
               });

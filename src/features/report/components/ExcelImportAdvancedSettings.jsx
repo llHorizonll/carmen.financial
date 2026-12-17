@@ -59,13 +59,13 @@ const FIELDS = [
     key: "deptMappingColumn",
     label: "Dept mapping column",
     placeholder: "BZ",
-    description: "Column containing Dept Code (Linked).",
+    description: "Column or range containing department codes, e.g. AA:AE.",
   },
   {
     key: "accountMappingColumn",
     label: "Account mapping column",
     placeholder: "CA",
-    description: "Column containing Account Code (Linked).",
+    description: "Use AG:AL or AG,AH,AK,AL for all columns from AG to AL. Use AG:AH, AK:AL for two From/To pairs.",
   },
 ];
 

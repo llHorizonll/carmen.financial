@@ -53,6 +53,8 @@ const thai = {
   "New folder": "โฟลเดอร์ใหม่",
   "Folder name": "ชื่อโฟลเดอร์",
   "Delete folder": "ลบโฟลเดอร์",
+  "Pin report": "ปักหมุดรายงาน",
+  "Unpin report": "เลิกปักหมุดรายงาน",
   "Drag reports here": "ลากรายงานมาวางที่นี่",
   "Drag a report onto a folder to move it.": "ลากรายงานไปวางบนโฟลเดอร์เพื่อย้าย",
   "Moving report…": "กำลังย้ายรายงาน…",

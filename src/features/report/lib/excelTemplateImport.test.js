@@ -56,6 +56,38 @@ describe("Excel template import", () => {
     expect(restored.rows[0]).not.toHaveProperty("results");
   });
 
+  it("imports a shared percent base from Excel ratios using the selected row order", async () => {
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      ["Description", "Actual", "%", "Budget", "%"],
+      ["Rooms", 60, 0.6, 40, 0.5],
+      ["Food", 40, 0.4, 40, 1],
+      ["Total", 100, 1, 80, 1],
+      ["Other Income", 20, 0.25, 16, 0.2],
+    ]);
+    worksheet.C2.f = "$B2/$B$4";
+    worksheet.E2.f = "IFERROR(D2/D$4,0)";
+    worksheet.C3.f = "B3/B$4";
+    worksheet.E3.f = "D3/D$2";
+    worksheet.C4.f = "IF(B4=0,0,(B4*100/$B$4))";
+    worksheet.E4.f = "IF($D$4=0,0,D4*100/D$4)";
+    worksheet.C5.f = "(B5-D5)/D5";
+    worksheet.E5.f = "D5/D4";
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Revenue");
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+    const parsed = await parseExcelWorkbook({ name: "revenue.xlsx", arrayBuffer: async () => bytes });
+    const [sheet] = parsed.sheets;
+    expect(sheet.detectedRows.map((row) => row.percentBase)).toEqual(["R3", "", "R3", ""]);
+
+    const configured = configureExcelSheetImport(sheet, { ...sheet.importConfig, dataStartRow: 3 });
+    expect(configured.detectedRows.find((row) => row.desc === "Total").percentBase).toBe("R2");
+    const withoutBase = configureExcelSheetImport(sheet, { ...sheet.importConfig, dataEndRow: 3 });
+    expect(withoutBase.detectedRows.find((row) => row.desc === "Rooms").percentBase).toBe("");
+
+    const [report] = createReportsFromExcelSheets(parsed, ["Revenue"], { companyName: "Hotel", userIds: [], owner: "admin" });
+    expect(report.rows.find((row) => row.desc === "Rooms").percentBase).toBe("R3");
+  });
+
   it("imports only same-row column arithmetic and keeps vertical totals as row formulas", () => {
     const matrix = [
       ["Description", "Actual", "Budget", "TOTAL", "Difference", "Unsupported", "Self"],
@@ -373,6 +405,165 @@ describe("Excel template import", () => {
       { desc: "Revenue rooms", isHeader: false, dept: "101", accCodes: "411010" },
       { desc: "Other rooms", isHeader: false, dept: "102", accCodes: "411020, 411025, 411030" },
     ]);
+  });
+
+  it.each(["", "E", "D"])("reads the account mapping with column %j in a multi-row block", (accountMappingColumn) => {
+    const matrix = [
+      ["", "", "", "Mapping Area"],
+      ["", "", "", "Separate list", "", "*Account Code"],
+      ["", "", "", "", "", "1st Range", "", "2nd Range"],
+      ["Description", "Actual", "Budget", "Codes", "", "From", "To", "From", "To"],
+      ["Employee Benefits", 100, 90, "6000102,6000999", "6000102,6000999,7000000,8000000", 6000102, "6000999", 7000000, ""],
+      ["Other Expenses", 200, 180, "", "", 6001000],
+    ];
+    const sheet = analyzeExcelSheet("Room", matrix, [], new Map(), {
+      descriptionColumn: "A",
+      accountMappingColumn,
+    }, {
+      accCodes: ["6000101", "6000102", "6000103", "6000108", "6000999", "6001000", "7000000", "8000000"],
+    });
+    const [report] = createReportsFromExcelSheets(
+      { fileName: "Paresa.xlsm", sheets: [sheet] },
+      ["Room"],
+      { companyName: "Hotel", userIds: [], owner: "admin", idSeed: 1 },
+    );
+
+    const expectedCodes = {
+      "": "6000102, 6000103, 6000108, 6000999, 7000000",
+      E: "6000102, 6000103, 6000108, 6000999, 7000000, 8000000",
+      D: "6000102, 6000999",
+    };
+    expect(report.rows.find((row) => row.desc === "Employee Benefits")?.accCodes)
+      .toBe(expectedCodes[accountMappingColumn]);
+  });
+
+  it.each([
+    ["", "110, 120"],
+    ["D", "110, 120"],
+    ["E", "110"],
+  ])("reads department mapping with column %j in a multi-row block", (deptMappingColumn, expectedDept) => {
+    const matrix = [
+      ["", "", "", "", "Mapping Area"],
+      ["", "", "", "", "*Department Code"],
+      ["", "", "", "", "Dept 1 Range", "Dept 2 Range"],
+      ["Description", "Actual", "Budget", "", "From", "From"],
+      ["Employee Benefits", 100, 90, "110,,,,", 110, 120],
+      ["Other Expenses", 200, 180, ",,,,", "", ""],
+    ];
+    const sheet = analyzeExcelSheet("Room", matrix, [], new Map(), {
+      descriptionColumn: "A",
+      deptMappingColumn,
+    }, {
+      depts: ["110", "115", "120"],
+    });
+
+    expect(sheet.detectedRows.find((row) => row.desc === "Employee Benefits")?.dept)
+      .toBe(expectedDept);
+    expect(sheet.detectedRows.find((row) => row.desc === "Other Expenses")?.dept)
+      .toBe("");
+  });
+
+  it("imports each populated mapping cell in a column range on the same row", () => {
+    const mappingStart = excelColumnToIndex("AA");
+    const headers = ["Description", "Actual", "Budget"];
+    const row = ["Employee Benefits", 100, 90];
+    headers[mappingStart] = "Dept Code (Linked)";
+    headers[mappingStart + 5] = "Account Code (Linked)";
+    row[mappingStart] = 110;
+    row[mappingStart + 4] = 120;
+    row[mappingStart + 5] = 500100;
+    row[mappingStart + 9] = 500200;
+    const options = {
+      descriptionColumn: "A",
+      deptMappingColumn: "AA:AE",
+      accountMappingColumn: "AF:AJ",
+    };
+    const matrix = [headers, row, ["Other Expenses", 200, 180]];
+    const cellStyles = new Map();
+    const detected = analyzeExcelSheet("Room", matrix, [], cellStyles);
+    expect(detected.importConfig).toMatchObject({
+      deptMappingColumn: "AA",
+      accountMappingColumn: "AF",
+    });
+    const sheet = configureExcelSheetImport(
+      { ...detected, source: { matrix, cellMatrix: [], cellStyles } },
+      { ...detected.importConfig, ...options },
+    );
+
+    expect(sheet.importIssues.errors).toEqual([]);
+    expect(sheet.detectedColumns).toHaveLength(2);
+    expect(sheet.detectedRows[0]).toMatchObject({
+      dept: "110, 120",
+      accCodes: "500100, 500200",
+    });
+    const reset = configureExcelSheetImport(sheet, sheet.autoImportConfig);
+    expect(reset.importConfig).toEqual(detected.importConfig);
+    expect(reset.detectedRows[0]).toMatchObject({ dept: "110", accCodes: "500100" });
+    const overlapping = analyzeExcelSheet("Room", matrix, [], new Map(), {
+      ...options,
+      accountMappingColumn: "AE:AJ",
+    });
+    expect(overlapping.importIssues.errors).toContain(
+      "Department and account mappings cannot use the same column.",
+    );
+  });
+
+  it("auto-detects account From/To pairs when only the department range is configured", () => {
+    const matrix = [
+      ["Description", "Actual", "Budget", "From", "To"],
+      ["Employee Benefits", 100, 90, "411020", "411030"],
+      ["Other Expenses", 200, 180, "411010", ""],
+    ];
+    matrix[0][excelColumnToIndex("AA")] = "Dept 1";
+    matrix[0][excelColumnToIndex("AE")] = "Dept 2";
+    matrix[1][excelColumnToIndex("AA")] = "110";
+    matrix[1][excelColumnToIndex("AE")] = "120";
+    const catalogs = {
+      depts: ["110", "120"],
+      accCodes: ["411010", "411020", "411025", "411030", "411035"],
+    };
+    const cellStyles = new Map();
+    const detected = analyzeExcelSheet("Room", matrix, [], cellStyles, {}, catalogs);
+    const sheet = configureExcelSheetImport(
+      { ...detected, source: { matrix, cellMatrix: [], cellStyles } },
+      { ...detected.importConfig, deptMappingColumn: "AA:AE", accountMappingColumn: "" },
+      catalogs,
+    );
+
+    expect(sheet.importIssues.errors).toEqual([]);
+    expect(sheet.detectedRows.map(({ dept, accCodes }) => ({ dept, accCodes }))).toEqual([
+      { dept: "110, 120", accCodes: "411020, 411025, 411030" },
+      { dept: "", accCodes: "411010" },
+    ]);
+  });
+
+  it.each([
+    ["AG:AH, AK:AL", "411020, 411025, 411030, 412020, 412025, 412030"],
+    ["AG,AH,AK,AL", "411020, 411030, 411040, 411050, 412020, 412030"],
+    ["AG:AL", "411020, 411030, 411040, 411050, 412020, 412030"],
+  ])("imports account mapping configured as %s", (accountMappingColumn, expectedCodes) => {
+    const matrix = [
+      ["Description", "Actual", "Budget"],
+      ["Employee Benefits", 100, 90],
+      ["Other Expenses", 200, 180],
+    ];
+    const codes = ["411020", "411030", "411040", "411050", "412020", "412030"];
+    const firstMappingColumn = excelColumnToIndex("AG");
+    codes.forEach((code, offset) => {
+      matrix[1][firstMappingColumn + offset] = code;
+    });
+    const cellStyles = new Map();
+    const detected = analyzeExcelSheet("Room", matrix, [], cellStyles);
+    const sheet = configureExcelSheetImport(
+      { ...detected, source: { matrix, cellMatrix: [], cellStyles } },
+      { ...detected.importConfig, accountMappingColumn },
+      { accCodes: [
+        "411020", "411025", "411030", "411040", "411050", "412020", "412025", "412030",
+      ] },
+    );
+
+    expect(sheet.importIssues.errors).toEqual([]);
+    expect(sheet.detectedRows[0].accCodes).toBe(expectedCodes);
   });
 
   it("ignores a description heading left of the detail labels", () => {
