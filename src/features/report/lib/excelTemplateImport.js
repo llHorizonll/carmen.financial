@@ -757,6 +757,52 @@ const importRowFormulas = (rows, sourceRowNumbers, cellMatrix, columns, sourceCo
   });
 };
 
+const importPercentBases = (rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes) => {
+  const rowRefs = new Map();
+  rows.forEach((row, index) => {
+    if (!row.isHeader) rowRefs.set(sourceRowNumbers[index], `R${index + 1}`);
+  });
+
+  const percentColumns = columns.flatMap((column, index) => {
+    if (!column.isPercent) return [];
+    const targetIndex = columns.findIndex((candidate) => candidate.id === column.targetCol);
+    if (targetIndex < 0) return [];
+    return [{
+      sourceIndex: sourceColumnIndexes[index],
+      targetLetter: excelIndexToColumn(sourceColumnIndexes[targetIndex]),
+    }];
+  });
+
+  rows.forEach((row, index) => {
+    if (row.isHeader) return;
+    const sourceRowNumber = sourceRowNumbers[index];
+    let baseRowNumber;
+    for (const { sourceIndex, targetLetter } of percentColumns) {
+      const sourceFormula = cellMatrix[sourceRowNumber - 1]?.[sourceIndex]?.f;
+      if (!sourceFormula) continue;
+      const ratio = sourceFormula.replace(/^=/, "").replace(/\s/g, "").toUpperCase();
+      const guardedRatio = /^IF\((\$?[A-Z]+\$?\d+)=0,0,(.+)\)$/.exec(ratio);
+      let expression = guardedRatio?.[2] ?? ratio.match(/^IFERROR\(([^,]+),0\)$/)?.[1] ?? ratio;
+      if (expression.startsWith("(") && expression.endsWith(")")) expression = expression.slice(1, -1);
+      const match = /^(\$?([A-Z]+)\$?(\d+))(\*100)?\/(\$?([A-Z]+)\$?(\d+))$/.exec(expression);
+      if (!match) return;
+      const [, numerator, numeratorColumn, numeratorRow, scale, denominator, denominatorColumn, denominatorRowText] = match;
+      if (numeratorColumn !== targetLetter || Number(numeratorRow) !== sourceRowNumber || denominatorColumn !== targetLetter) return;
+      if (guardedRatio) {
+        const guard = guardedRatio[1].replace(/\$/g, "");
+        if (!scale || (guard !== numerator.replace(/\$/g, "") && guard !== denominator.replace(/\$/g, ""))) return;
+      } else if (scale) {
+        return;
+      }
+      const denominatorRow = Number(denominatorRowText);
+      // Carmen shares one percent base across all percent columns in a row.
+      if (baseRowNumber !== undefined && baseRowNumber !== denominatorRow) return;
+      baseRowNumber = denominatorRow;
+    }
+    row.percentBase = rowRefs.get(baseRowNumber) ?? "";
+  });
+};
+
 const detectRows = (
   sheetName,
   matrix,
@@ -1112,6 +1158,7 @@ export const analyzeExcelSheet = (
     options,
   );
   importRowFormulas(rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes);
+  importPercentBases(rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes);
   const populatedRows = new Set();
   const populatedColumns = new Set();
   const reportColumnIndexes = new Set(sourceColumnIndexes);

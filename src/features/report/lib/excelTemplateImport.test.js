@@ -12,6 +12,38 @@ import {
 } from "./excelTemplateImport.js";
 
 describe("Excel template import", () => {
+  it("imports a shared percent base from Excel ratios using the selected row order", async () => {
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      ["Description", "Actual", "%", "Budget", "%"],
+      ["Rooms", 60, 0.6, 40, 0.5],
+      ["Food", 40, 0.4, 40, 1],
+      ["Total", 100, 1, 80, 1],
+      ["Other Income", 20, 0.25, 16, 0.2],
+    ]);
+    worksheet.C2.f = "$B2/$B$4";
+    worksheet.E2.f = "IFERROR(D2/D$4,0)";
+    worksheet.C3.f = "B3/B$4";
+    worksheet.E3.f = "D3/D$2";
+    worksheet.C4.f = "IF(B4=0,0,(B4*100/$B$4))";
+    worksheet.E4.f = "IF($D$4=0,0,D4*100/D$4)";
+    worksheet.C5.f = "(B5-D5)/D5";
+    worksheet.E5.f = "D5/D4";
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Revenue");
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+    const parsed = await parseExcelWorkbook({ name: "revenue.xlsx", arrayBuffer: async () => bytes });
+    const [sheet] = parsed.sheets;
+    expect(sheet.detectedRows.map((row) => row.percentBase)).toEqual(["R3", "", "R3", ""]);
+
+    const configured = configureExcelSheetImport(sheet, { ...sheet.importConfig, dataStartRow: 3 });
+    expect(configured.detectedRows.find((row) => row.desc === "Total").percentBase).toBe("R2");
+    const withoutBase = configureExcelSheetImport(sheet, { ...sheet.importConfig, dataEndRow: 3 });
+    expect(withoutBase.detectedRows.find((row) => row.desc === "Rooms").percentBase).toBe("");
+
+    const [report] = createReportsFromExcelSheets(parsed, ["Revenue"], { companyName: "Hotel", userIds: [], owner: "admin" });
+    expect(report.rows.find((row) => row.desc === "Rooms").percentBase).toBe("R3");
+  });
+
   it("imports only same-row column arithmetic and keeps vertical totals as row formulas", () => {
     const matrix = [
       ["Description", "Actual", "Budget", "TOTAL", "Difference", "Unsupported", "Self"],
