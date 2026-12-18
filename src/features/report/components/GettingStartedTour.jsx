@@ -60,7 +60,7 @@ export default function GettingStartedTour({
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
 
   useEffect(() => {
-    if (!open || !step) return undefined;
+    if (!open || !step?.target) return undefined;
     let target = document.querySelector(`[data-tour="${step.target}"]`);
     const activateTarget = () => {
       target = document.querySelector(`[data-tour="${step.target}"]`);
@@ -133,6 +133,10 @@ export default function GettingStartedTour({
           <p id="getting-started-description" className="text-pretty text-sm leading-6 text-muted-foreground">
             {t(step.description)}
           </p>
+          {step.action && <Button type="button" variant="secondary" size="sm" onClick={() => {
+            onClose();
+            step.action.run();
+          }}>{t(step.action.label)}</Button>}
           <section className="flex items-center justify-between gap-3">
             <Button
               type="button"

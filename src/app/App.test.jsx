@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import App, { getSetupWarnings } from './App.jsx';
 import { getAccessibleReports } from './reportAccess.js';
 import { getDefaultReports } from '../features/report/data/defaultReports.js';
@@ -109,6 +109,8 @@ describe('App shell', { timeout: 20_000 }, () => {
       import('../features/report/components/GettingStartedTour.jsx'),
     ]);
   });
+  afterEach(() => vi.useRealTimers());
+
   beforeEach(() => {
     localStorageStore = {};
     const mockLocalStorage = {
@@ -480,6 +482,9 @@ describe('App shell', { timeout: 20_000 }, () => {
   });
 
   it('uses Apply as the only report data refresh action', async () => {
+    const today = new Date();
+    const initialYear = String(today.getFullYear());
+    const initialPeriod = String(today.getMonth() + 1);
     const onLogout = vi.fn();
     reportApiMocks.isCarmenApiConfigured.mockReturnValue(true);
     reportApiMocks.getStoredCarmenSession.mockReturnValue({
@@ -562,6 +567,10 @@ describe('App shell', { timeout: 20_000 }, () => {
     render(<App onLogout={onLogout} />);
     await waitFor(() => expect(screen.getAllByText('API Sync Report').length).toBeGreaterThan(0));
     await waitFor(() => expect(reportApiMocks.fetchCarmenReportData).toHaveBeenCalled());
+    expect(reportApiMocks.fetchCarmenReportData).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ year: initialYear, period: initialPeriod }),
+    );
     expect(await screen.findByRole('dialog', { name: 'Loading report data' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Choose a report' })).not.toBeInTheDocument();
     await act(async () => resolveInitialLoad({
@@ -574,13 +583,13 @@ describe('App shell', { timeout: 20_000 }, () => {
     expect(screen.queryByRole('dialog', { name: 'Choose a report' })).not.toBeInTheDocument();
 
     const initialReportCalls = reportApiMocks.fetchCarmenReportData.mock.calls.length;
-    const initialYear = String(new Date().getFullYear());
+    expect(screen.getByRole('combobox', { name: 'Period' })).toHaveTextContent(`P${initialPeriod}`);
     const nextYear = String(Number(initialYear) + 1);
     const initialMasterData = await reportApiMocks.fetchCarmenMasterData.mock.results[0].value;
-    const nextPeriodLabel = `P2 - February 28, ${nextYear}`;
+    const nextPeriodLabel = `P${initialPeriod} - ${nextYear}`;
     reportApiMocks.fetchCarmenMasterData.mockResolvedValueOnce({
       ...initialMasterData,
-      periods: [{ id: '2', label: nextPeriodLabel, date: `${nextYear}-02-28` }],
+      periods: [{ id: initialPeriod, label: nextPeriodLabel }],
     });
     const yearInput = screen.getByDisplayValue(initialYear);
     fireEvent.change(yearInput, { target: { value: nextYear } });
@@ -596,7 +605,7 @@ describe('App shell', { timeout: 20_000 }, () => {
     expect(await screen.findByRole('dialog', { name: 'Loading report data' })).toBeInTheDocument();
     expect(reportApiMocks.fetchCarmenReportData).toHaveBeenCalledTimes(initialReportCalls + 1);
     expect(reportApiMocks.fetchCarmenReportData).toHaveBeenLastCalledWith(
-      expect.objectContaining({ year: nextYear, period: '2' }),
+      expect.objectContaining({ year: nextYear, period: initialPeriod }),
     );
     expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
     resolveApply.forEach((resolve) => resolve({ actualRows: [], budgetRows: [] }));
@@ -658,6 +667,7 @@ describe('App shell', { timeout: 20_000 }, () => {
   });
 
   it('keeps the newest report data when an older request finishes later', async () => {
+    vi.setSystemTime(new Date(2025, 1, 15));
     const user = { id: 'finance-owner', role: 'Admin', permissions: { financialReport: { view: true, setup: true } } };
     const report = {
       id: 'rep-a', name: 'Report A', owner: user.id, assignedUsers: [user.id], isActive: true,
@@ -677,9 +687,9 @@ describe('App shell', { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole('button', { name: 'Report B', hidden: true }));
     await waitFor(() => expect(pending).toHaveLength(2));
 
-    await act(async () => pending[1]({ actualRows: [{ year: Number(new Date().getFullYear()), period: 2, deptcode: '101', acccode: '4001', amt2: 222 }], budgetRows: [] }));
+    await act(async () => pending[1]({ actualRows: [{ year: 2025, period: 2, deptcode: '101', acccode: '4001', amt2: 222 }], budgetRows: [] }));
     await waitFor(() => expect(screen.getByText('222.00')).toBeInTheDocument());
-    await act(async () => pending[0]({ actualRows: [{ year: Number(new Date().getFullYear()), period: 2, deptcode: '101', acccode: '4001', amt2: 111 }], budgetRows: [] }));
+    await act(async () => pending[0]({ actualRows: [{ year: 2025, period: 2, deptcode: '101', acccode: '4001', amt2: 111 }], budgetRows: [] }));
     expect(screen.getByText('222.00')).toBeInTheDocument();
     expect(screen.queryByText('111.00')).not.toBeInTheDocument();
   });
@@ -1907,10 +1917,7 @@ describe('App shell', { timeout: 20_000 }, () => {
     await waitFor(() => expect(screen.getAllByText('Period Selector Report').length).toBeGreaterThan(0));
     expect(await screen.findByText(/^[A-Z][a-z]{2} 20\d{2}$/)).toBeInTheDocument();
 
-    const periodSelect = screen.getAllByRole('combobox').find((select) =>
-      select.textContent?.includes('P2 - February 28, 2025')
-    );
-    expect(periodSelect).toBeTruthy();
+    const periodSelect = screen.getByRole('combobox', { name: 'Period' });
     fireEvent.click(periodSelect);
     expect(await screen.findByRole('option', { name: 'P1 - January 31, 2025' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'P2 - February 28, 2025' })).toBeInTheDocument();
@@ -1926,6 +1933,7 @@ describe('App shell', { timeout: 20_000 }, () => {
   });
 
   it('includes day in the report data API call when the report uses PTD columns', async () => {
+    vi.setSystemTime(new Date(2025, 1, 15));
     reportApiMocks.isCarmenApiConfigured.mockReturnValue(true);
     reportApiMocks.fetchCarmenMasterData.mockResolvedValue({
       currentUser: {
@@ -2071,6 +2079,7 @@ describe('App shell', { timeout: 20_000 }, () => {
   });
 
   it('rejects an out-of-range day for PTD reports before loading report data', async () => {
+    vi.setSystemTime(new Date(2025, 1, 15));
     reportApiMocks.isCarmenApiConfigured.mockReturnValue(true);
     reportApiMocks.fetchCarmenMasterData.mockResolvedValue({
       currentUser: {

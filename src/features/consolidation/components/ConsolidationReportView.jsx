@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { HStack } from '@astryxdesign/core/HStack';
+import { VStack } from '@astryxdesign/core/VStack';
+import { LoaderCircle, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button.jsx';
 import { Input } from '@/components/ui/input.jsx';
 import { Label } from '@/components/ui/label.jsx';
@@ -15,7 +17,7 @@ import { getReportData } from '../lib/consolidationApi.js';
 const defaultPeriods = Array.from({ length: 12 }, (_, index) => ({ id: index + 1, label: 'P' + (index + 1) }));
 const normalizeTenant = value => String(value).trim().toLowerCase();
 
-export default function ConsolidationReportView({ report, profile, units, zoom, onLoadingChange }) {
+export default function ConsolidationReportView({ report, profile, units, zoom, onLoadingChange, onOpenMapping }) {
   const t = useTranslation();
   const isMobile = useIsMobile(1024);
   const options = [...new Set([profile.tenant, ...profile.memberTenants])].map(id => ({
@@ -32,6 +34,10 @@ export default function ConsolidationReportView({ report, profile, units, zoom, 
   const selected = applied.tenants;
   const requestKey = JSON.stringify([report.id, report.version, profile.tenant, profile.revision, applied, daily]);
   const result = loaded?.key === requestKey ? loaded.data : null;
+  const mappingIssues = new Map((result?.unmappedTenants || []).map(tenant => [tenant, null]));
+  for (const issue of result?.accountMappingIssues || []) {
+    mappingIssues.set(issue.tenant, issue.unmappedAccountCount);
+  }
   const isLoading = !result && !error;
   useLayoutEffect(() => { onLoadingChange?.(isLoading); }, [isLoading, onLoadingChange]);
   useEffect(() => {
@@ -71,7 +77,7 @@ export default function ConsolidationReportView({ report, profile, units, zoom, 
   const update = (key, value) => setDraft(previous => ({ ...previous, [key]: value }));
 
   return <section className="flex min-h-0 flex-1 flex-col gap-3 p-4" aria-label={t('Consolidation report')}>
-    <ReportFiltersPanel isMobile={isMobile}
+    <ReportFiltersPanel isMobile={isMobile} tourTarget="consolidation-report-filters"
       summary={`${applied.year} · P${applied.period}${daily ? ` · ${t('Day')} ${applied.day}` : ''} · ${selected.length === options.length ? t('All business units') : selected.length + ' BU'}`}
       pending={JSON.stringify(draft) !== JSON.stringify(applied)}>
       <ReportFilterGrid as="form" daily={daily} onSubmit={event => {
@@ -100,10 +106,21 @@ export default function ConsolidationReportView({ report, profile, units, zoom, 
     </ReportFiltersPanel>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {result && <>
-      {selected.some(tenant => tenant !== profile.tenant) && <p className="text-xs text-muted-foreground">
-        {t('Member balances include mapped accounts only.')}
-        {result.unmappedTenants?.length > 0 && ' ' + t('No account mappings for') + ' ' + result.unmappedTenants.map(id => options.find(option => option.id === id)?.display || id).join(', ') + '.'}
-      </p>}
+      {mappingIssues.size > 0 && <HStack data-tour="consolidation-mapping-warning" gap={3} wrap="wrap" className="shrink-0 justify-between rounded-lg border border-warning-content/30 bg-warning-surface p-3 text-sm text-foreground data-[tour-active=true]:relative data-[tour-active=true]:z-50 data-[tour-active=true]:ring-4 data-[tour-active=true]:ring-primary">
+        <VStack role="alert" gap={2} className="min-w-0">
+          <p className="flex items-center gap-2 font-semibold"><TriangleAlert className="size-4 shrink-0 text-warning-content" aria-hidden="true" />{t('Incomplete account mapping')}</p>
+          <p>{t('Member balances include mapped accounts only.')}</p>
+          <ul className="list-disc ps-5">
+            {[...mappingIssues].map(([tenant, count]) => {
+              const name = options.find(option => option.id === tenant)?.display || tenant;
+              return <li key={tenant} className="wrap-break-word">{count === null
+                ? t('{name} has no account mappings.', { name })
+                : t('{name} has {count} unmapped accounts in its chart of accounts.', { name, count })}</li>;
+            })}
+          </ul>
+        </VStack>
+        {profile.canManage && onOpenMapping && <Button variant="secondary" size="sm" className="self-start" onClick={onOpenMapping}>{t('Open Mapping')}</Button>}
+      </HStack>}
       <section className="min-h-0 flex-1">
         <ReportView {...engineInputs} reportData={reportData} activeCols={report.columns.filter(column => column.isActive !== false)}
           currentTheme={THEMES[report.theme] || THEMES.blue} tableZoom={zoom} getIndentClass={getIndentClass}

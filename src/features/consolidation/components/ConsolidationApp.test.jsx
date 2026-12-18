@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
   fetchCarmenDimensions: vi.fn(), fetchCarmenMasterData: vi.fn(), fetchCarmenReportOptions: vi.fn(),
   fetchCarmenReports: vi.fn(), fetchCarmenReportData: vi.fn(), fetchCarmenReport: vi.fn(), saveCarmenReport: vi.fn(),
 }));
-const consolidation = vi.hoisted(() => ({ listProfiles: vi.fn(), listReports: vi.fn(), getReport: vi.fn(), getReportData: vi.fn(), getMappings: vi.fn(), saveProfile: vi.fn(), listDeletedReports: vi.fn(), setReportDeleted: vi.fn(), listActivity: vi.fn() }));
+const consolidation = vi.hoisted(() => ({ listProfiles: vi.fn(), listReports: vi.fn(), getReport: vi.fn(), getReportData: vi.fn(), getMappings: vi.fn(), saveMappings: vi.fn(), saveProfile: vi.fn(), listDeletedReports: vi.fn(), setReportDeleted: vi.fn(), listActivity: vi.fn() }));
 vi.mock('../../report/lib/reportApi.js', async importOriginal => ({ ...await importOriginal(), ...api }));
 vi.mock('../lib/consolidationApi.js', () => ({ consolidationApi: consolidation, getReportData: consolidation.getReportData, saveReport: vi.fn() }));
 
@@ -118,12 +118,22 @@ it('renders consolidated balances and applies year, period and BU filters togeth
   consolidation.getReportData.mockImplementation(async (_, { year, period, tenants }) => ({
     actualRows: tenants.map(tenant => ({ year, acccode: '4001', [`amt${period}`]: tenant === 'hq' ? 100 : 200 })),
     budgetRows: [],
+    accountMappingIssues: tenants.includes('member') ? [{ tenant: 'member', unmappedAccountCount: 3 }] : [],
   }));
   render(<App />);
   const workspace = await openConsolidation();
   const view = await within(workspace).findByRole('region', { name: 'Consolidation report' });
   expect(await within(view).findByText(/^300(?:\.00)?$/)).toBeInTheDocument();
   expect(within(view).getByText(/^600(?:\.00)?$/)).toBeInTheDocument();
+  expect(within(view).getByRole('alert')).toHaveTextContent('Member BU has 3 unmapped accounts');
+  expect(within(view).getByRole('button', { name: 'Open Mapping' })).toHaveAttribute('data-variant', 'secondary');
+  fireEvent.click(within(workspace).getByRole('button', { name: 'Open consolidation guide' }));
+  const viewGuide = screen.getByRole('dialog', { name: 'View consolidated balances' });
+  expect(within(view).getByRole('region', { name: 'Report filters' })).toHaveAttribute('data-tour-active', 'true');
+  fireEvent.click(within(viewGuide).getByRole('button', { name: 'Next' }));
+  const warningGuide = screen.getByRole('dialog', { name: 'Check incomplete mapping warnings' });
+  expect(warningGuide).toHaveTextContent('includes only mapped member balances');
+  fireEvent.click(within(warningGuide).getByRole('button', { name: 'Done' }));
   fireEvent.change(within(view).getByLabelText('Year'), { target: { value: '2025' } });
   fireEvent.keyDown(within(view).getByRole('combobox', { name: 'Period' }), { key: 'ArrowDown' });
   fireEvent.click(await screen.findByRole('option', { name: 'P3' }));
@@ -134,6 +144,7 @@ it('renders consolidated balances and applies year, period and BU filters togeth
   fireEvent.click(within(view).getByRole('button', { name: 'Apply' }));
   expect(await within(view).findByText(/^100(?:\.00)?$/)).toBeInTheDocument();
   expect(within(view).getByText(/^200(?:\.00)?$/)).toBeInTheDocument();
+  expect(within(view).queryByRole('alert')).not.toBeInTheDocument();
   expect(consolidation.getReportData).toHaveBeenLastCalledWith('totals', { version: 2, year: 2025, period: 3, day: '', tenants: ['hq'] });
 });
 
@@ -219,7 +230,7 @@ it('keeps the report open when delete conflicts', async () => {
   expect(within(nav).getByRole('button', { name: 'Consolidated report' })).toBeInTheDocument();
 });
 
-it('lands on the empty report view, offers New Report in the toolbar, and returns from Mapping', async () => {
+it('guides an existing profile without reports to Mapping and then New Report', async () => {
   render(<App />);
   await screen.findByText('100.00');
   const workspace = await openConsolidation();
@@ -227,10 +238,17 @@ it('lands on the empty report view, offers New Report in the toolbar, and return
   expect(await within(workspace).findByRole('heading', { name: 'No reports yet' })).toBeInTheDocument();
   expect(within(workspace).queryByRole('button', { name: 'Setup Profile' })).not.toBeInTheDocument();
   fireEvent.click(within(workspace).getByRole('button', { name: 'Open consolidation guide' }));
-  expect(screen.getByText('Create a template')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  for (const title of ['Set up consolidation', 'Map member codes', 'Import account mappings from Excel',
+    'Create a consolidation report', 'Configure and save the report', 'View consolidated balances']) {
+    const guide = screen.getByRole('dialog', { name: title });
+    fireEvent.click(within(guide).getByRole('button', { name: 'Next' }));
+  }
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Check incomplete mapping warnings' })).getByRole('button', { name: 'Done' }));
   expect(within(navigation).queryByRole('button', { name: /new.*report/i })).not.toBeInTheDocument();
   expect(consolidation.getMappings).not.toHaveBeenCalled();
+  expect(within(workspace).queryByRole('button', { name: 'New Report' })).not.toBeInTheDocument();
+  fireEvent.click(within(workspace).getByRole('button', { name: 'Open Mapping' }));
+  expect(await within(workspace).findByRole('heading', { name: 'Consolidation Mapping' })).toBeInTheDocument();
   fireEvent.click(within(workspace).getByRole('button', { name: 'New Report', exact: true }));
   expect(await within(workspace).findByRole('button', { name: 'Blank template' })).toBeInTheDocument();
   expect(within(workspace).getByRole('button', { name: 'Copy from HQ' })).toBeInTheDocument();
@@ -241,21 +259,34 @@ it('lands on the empty report view, offers New Report in the toolbar, and return
   expect(await within(workspace).findByRole('heading', { name: 'No reports yet' })).toBeInTheDocument();
 });
 
-it('offers one Setup Profile action in empty Mapping and still opens the wizard from New Report', async () => {
+it('guides a new profile from the landing page through Mapping to New Report', async () => {
   consolidation.listProfiles.mockResolvedValue([]);
+  const profile = { tenant: 'hq', memberTenants: ['member'], canManage: true, revision: 'profile-1' };
+  consolidation.saveProfile.mockImplementationOnce(async () => {
+    consolidation.listProfiles.mockResolvedValue([profile]);
+    return profile;
+  });
+  consolidation.saveMappings.mockImplementationOnce(async (_, mapping) => ({ ...mapping, version: 1 }));
   render(<App />);
   const workspace = await openConsolidation();
-  const navigation = screen.getByRole('region', { name: 'Consolidation Reports' });
-  await within(workspace).findByRole('heading', { name: 'No reports yet' });
-  fireEvent.click(within(navigation).getByRole('button', { name: 'Mapping' }));
-  let dialog = await screen.findByRole('dialog', { name: 'Setup Profile' });
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-  expect(within(workspace).getByRole('button', { name: 'Setup Profile' })).toBeInTheDocument();
-  fireEvent.click(within(workspace).getByRole('button', { name: 'Back', exact: true }));
+  fireEvent.click(await within(workspace).findByRole('button', { name: 'Setup Profile' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Setup Profile' });
+  fireEvent.keyDown(within(dialog).getByRole('combobox', { name: 'Headquarter BU' }), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name: 'Headquarters' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }));
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Member BU' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save profile' }));
+  await within(workspace).findByRole('heading', { name: 'Consolidation Mapping' });
+  expect(consolidation.getMappings).toHaveBeenCalledWith('hq');
+  fireEvent.click(await within(workspace).findByRole('button', { name: 'Map codes for 4001' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add 4001' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save Mapping' }));
+  expect(await within(workspace).findByText('Mapping saved.')).toBeInTheDocument();
+  expect(consolidation.saveMappings).toHaveBeenCalledWith('hq', expect.objectContaining({
+    accounts: { member: { '4001': [{ code: '4001', reverseSign: false }] } },
+  }));
   fireEvent.click(within(workspace).getByRole('button', { name: 'New Report' }));
-  dialog = await screen.findByRole('dialog', { name: 'Setup Profile' });
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-  expect(within(workspace).queryByRole('button', { name: 'Setup Profile' })).not.toBeInTheDocument();
+  expect(await within(workspace).findByRole('button', { name: 'Copy from HQ' })).toBeInTheDocument();
 });
 
 it('hides Setup Profile in Mapping when the profile is view-only', async () => {
@@ -292,7 +323,8 @@ it('keeps an unsaved consolidation template when workspace switching is cancelle
   await screen.findByText('100.00');
   const workspace = await openConsolidation();
   await within(workspace).findByRole('heading', { name: 'No reports yet' });
-  fireEvent.click(within(workspace).getByRole('button', { name: 'New Report', exact: true }));
+  fireEvent.click(within(workspace).getByRole('button', { name: 'Open Mapping' }));
+  fireEvent.click(await within(workspace).findByRole('button', { name: 'New Report', exact: true }));
   fireEvent.click(await within(workspace).findByRole('button', { name: 'Blank template' }));
   await screen.findByDisplayValue('New Consolidation Report');
   fireEvent.click(within(workspace).getByRole('button', { name: 'Back', exact: true }));
@@ -315,8 +347,7 @@ it('keeps the configured BU tree available when switching between member and HQ 
   const setupProfile = await within(workspace).findByRole('button', { name: 'Setup Profile', exact: true });
   fireEvent.click(within(workspace).getByRole('button', { name: 'Open consolidation guide' }));
   expect(setupProfile).toHaveAttribute('data-tour-active', 'true');
-  fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
-  fireEvent.click(setupProfile);
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Set up consolidation' })).getByRole('button', { name: 'Setup Profile' }));
   const profileDialog = await screen.findByRole('dialog', { name: 'Setup Profile' });
   fireEvent.click(within(profileDialog).getByRole('button', { name: 'Cancel', exact: true }));
   expect(consolidation.saveProfile).not.toHaveBeenCalled();
@@ -359,7 +390,7 @@ it('keeps an unsaved member draft on cancelled HQ navigation and switches both t
   await screen.findByText('100.00');
   await openConsolidation();
   await screen.findByRole('heading', { name: 'No reports yet' });
-  fireEvent.click(screen.getByRole('button', { name: 'New Report', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open Mapping' }));
   const tree = await screen.findByRole('navigation', { name: 'Configured business unit reports' });
   fireEvent.click(within(tree).getByRole('button', { name: 'Member BU', exact: true }));
   fireEvent.click(await within(tree).findByRole('button', { name: 'Member Profit', exact: true }));
@@ -404,7 +435,7 @@ it('moves an HQ report using its latest owner definition while the selected memb
   await screen.findByText('100.00');
   await openConsolidation();
   await screen.findByRole('heading', { name: 'No reports yet' });
-  fireEvent.click(screen.getByRole('button', { name: 'New Report', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open Mapping' }));
   const tree = await screen.findByRole('navigation', { name: 'Configured business unit reports' });
   fireEvent.click(within(tree).getByRole('button', { name: 'Member BU', exact: true }));
   fireEvent.click(await within(tree).findByRole('button', { name: 'Member Profit', exact: true }));

@@ -131,7 +131,7 @@ export default function ConsolidationTemplateEditor({ profile, units, template, 
     {error && <p className="px-4 text-pretty text-sm text-destructive" role="alert">{error}</p>}
     {!draft && profile.canManage && <VStack gap={3} className="p-4">
       <h3 className="text-balance font-semibold">{t('Start a consolidation template')}</h3>
-      <HStack gap={2} wrap="wrap">
+      <HStack data-tour="consolidation-template-source" gap={2} wrap="wrap" className="w-fit rounded-lg bg-background data-[tour-active=true]:relative data-[tour-active=true]:z-50 data-[tour-active=true]:ring-4 data-[tour-active=true]:ring-primary">
         <Button size="sm" disabled={busy} onClick={() => begin(null)}>{t('Blank template')}</Button>
         <Button size="sm" variant="outline" disabled={busy} onClick={chooseCopy}>{t('Copy from HQ')}</Button>
       </HStack>
@@ -147,7 +147,7 @@ export default function ConsolidationTemplateEditor({ profile, units, template, 
       {busy && <p role="status" className="text-pretty text-sm">{t('Loading…')}</p>}
     </VStack>}
     {!draft && !profile.canManage && <p className="px-4 text-pretty text-sm">{t('You do not have permission to create consolidation templates.')}</p>}
-    {showReport && <ConsolidationReportView key={profile.revision} report={saved} profile={profile} units={units} zoom={zoom} onLoadingChange={onReportLoading} />}
+    {showReport && <ConsolidationReportView key={profile.revision} report={saved} profile={profile} units={units} zoom={zoom} onLoadingChange={onReportLoading} onOpenMapping={onClose} />}
     {draft && !showReport && (preview || !profile.canManage) && <VStack gap={3} className="p-4">
       <h3 className="text-balance font-semibold">{draft.name}</h3>
       <p role="status" className="text-pretty text-sm text-muted-foreground">{t('Structure preview. Save the report to view consolidated balances.')}</p>

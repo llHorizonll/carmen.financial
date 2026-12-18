@@ -28,10 +28,10 @@ export function ReportPeriodFilter({ id, value, options, onValueChange }) {
   </section>;
 }
 
-export default function ReportFiltersPanel({ isMobile, summary, pending, children }) {
+export default function ReportFiltersPanel({ isMobile, summary, pending, children, tourTarget = 'report-filters' }) {
   const t = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  return <section aria-label={t('Report filters')} data-tour="report-filters" className="rounded-lg border border-border bg-muted/30 py-2 data-[tour-active=true]:relative data-[tour-active=true]:z-50 data-[tour-active=true]:ring-4 data-[tour-active=true]:ring-primary">
+  return <section aria-label={t('Report filters')} data-tour={tourTarget} className="rounded-lg border border-border bg-muted/30 py-2 data-[tour-active=true]:relative data-[tour-active=true]:z-50 data-[tour-active=true]:ring-4 data-[tour-active=true]:ring-primary">
     <Collapsible.Root open={!isMobile || expanded} onOpenChange={setExpanded}>
       <section className="flex items-center justify-between gap-3 px-3 pb-2 lg:hidden">
         <p className="min-w-0 text-xs text-muted-foreground" aria-live="polite">{summary}</p>

@@ -260,7 +260,13 @@ const BUDGET_COLUMN_TYPES = new Set([
   "PTDBG",
   "YTDBG",
 ]);
-const createCurrentYearValue = () => new Date().getFullYear().toString();
+const createCurrentReportPeriod = () => {
+  const today = new Date();
+  return {
+    year: String(today.getFullYear()),
+    period: String(today.getMonth() + 1),
+  };
+};
 const EMPTY_PERIOD_OPTIONS = [];
 const parseSelectedItems = (value) =>
   String(value || "")
@@ -441,14 +447,15 @@ export default function App({ onLogout = null }) {
   const [isLoading, setIsLoading] = useState(false);
 
   const [globalDepts, setGlobalDepts] = useState([]);
-  const [globalYear, setGlobalYear] = useState(createCurrentYearValue);
-  const [globalPeriod, setGlobalPeriod] = useState("2");
+  const [initialReportPeriod] = useState(createCurrentReportPeriod);
+  const [globalYear, setGlobalYear] = useState(initialReportPeriod.year);
+  const [globalPeriod, setGlobalPeriod] = useState(initialReportPeriod.period);
   const [globalRevision, setGlobalRevision] = useState("0");
   const [dayFilterState, setDayFilterState] = useState(null);
 
   const [appliedDepts, setAppliedDepts] = useState([]);
-  const [appliedYear, setAppliedYear] = useState(createCurrentYearValue);
-  const [appliedPeriod, setAppliedPeriod] = useState("2");
+  const [appliedYear, setAppliedYear] = useState(initialReportPeriod.year);
+  const [appliedPeriod, setAppliedPeriod] = useState(initialReportPeriod.period);
   const [appliedRevision, setAppliedRevision] = useState("0");
   const periodOptions = periodOptionsByYear[appliedYear] ?? EMPTY_PERIOD_OPTIONS;
   const draftPeriodOptions = periodOptionsByYear[globalYear] ?? EMPTY_PERIOD_OPTIONS;
@@ -1376,8 +1383,12 @@ export default function App({ onLogout = null }) {
       })),
     [],
   );
-  const periodSelectOptions =
-    draftPeriodOptions.length > 0 ? draftPeriodOptions : defaultPeriodOptions;
+  const selectedPeriodFallback = defaultPeriodOptions.find((option) => option.id === globalPeriod);
+  const periodSelectOptions = draftPeriodOptions.length === 0
+    ? defaultPeriodOptions
+    : selectedPeriodFallback && !draftPeriodOptions.some((option) => String(option.id) === globalPeriod)
+      ? [...draftPeriodOptions, selectedPeriodFallback]
+      : draftPeriodOptions;
   const revisionSelectOptions = useMemo(() => {
     const options = new Map([["0", { id: "0", label: "Rev 0" }]]);
     budgetRevisionOptions.forEach((option) =>

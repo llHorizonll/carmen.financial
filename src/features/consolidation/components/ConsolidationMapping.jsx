@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HStack, VStack, StackItem } from '@astryxdesign/core/Stack';
 import { Tabs } from 'radix-ui';
-import { ArrowLeft, ArrowRight, Link2, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Link2, RefreshCw, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button.jsx';
 import { Badge } from '@/components/ui/badge.jsx';
 import { Input } from '@/components/ui/input.jsx';
@@ -15,17 +15,18 @@ import { fetchCarmenMasterData, fetchCarmenDimensions } from '@/features/report/
 import { useTranslation } from '@/lib/i18n.js';
 import { consolidationApi } from '../lib/consolidationApi.js';
 import { getMappedCodes, getSourceOwners, mergeMappedMaster, updateCodeMapping, updateDimensionCategory } from '../lib/mappingModel.js';
+import { exportAccountMapping, previewAccountMapping } from '../lib/accountMappingWorkbook.js';
 
 const dimensionItems = (data) => (data?.definitions || []).map((item) => ({ ...item, id: item.id || item.key, name: item.caption }));
 const subcodeItems = (dimension) => (dimension?.values || []).map((code) => ({ id: code, name: code }));
 const matches = (item, query) => `${item.id} ${item.name}`.toLowerCase().includes(query.trim().toLowerCase());
 const hasSubcodes = (category) => Object.values(category?.subcodes || {}).some((codes) => codes.length > 0);
 
-function MappingSelect({ label, value, options, onChange, disabled }) {
+function MappingSelect({ label, value, options, onChange, disabled, tourTarget }) {
   return <VStack gap={1}>
     <p className="text-xs font-medium text-muted-foreground">{label}</p>
     <Select value={value || '__none__'} onValueChange={(next) => onChange(next === '__none__' ? '' : next)} disabled={disabled}>
-      <SelectTrigger aria-label={label} className="w-full bg-background text-foreground sm:min-w-48"><SelectValue /></SelectTrigger>
+      <SelectTrigger aria-label={label} data-tour={tourTarget} className="w-full bg-background text-foreground data-[tour-active=true]:relative data-[tour-active=true]:z-50 data-[tour-active=true]:ring-4 data-[tour-active=true]:ring-primary sm:min-w-48"><SelectValue /></SelectTrigger>
       <SelectContent>
         <SelectItem value="__none__">—</SelectItem>
         {options.map((item) => <SelectItem key={item.id} value={item.id}>{item.name || item.id}</SelectItem>)}
@@ -57,6 +58,9 @@ export default function ConsolidationMapping({ profile, units = [], onDirtyChang
   const [notice, setNotice] = useState('');
   const [categoryChange, setCategoryChange] = useState(null);
   const [discardOpen, setDiscardOpen] = useState(false);
+  const excelInput = useRef(null);
+  const [excelBusy, setExcelBusy] = useState(false);
+  const [excelPreview, setExcelPreview] = useState(null);
   const dirty = Boolean(editor && JSON.stringify(editor.codes) !== JSON.stringify(editor.initialCodes));
 
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
@@ -119,7 +123,7 @@ export default function ConsolidationMapping({ profile, units = [], onDirtyChang
       setSaveError(error.message || 'Unable to save mappings. Your changes are still open.'); return false;
     } finally {
       setSaving(false); onBusyChange?.(false);
-      onDirtyChange?.(!savedSuccessfully && (dirty || Boolean(categoryChange)));
+      onDirtyChange?.(!savedSuccessfully && (dirty || Boolean(categoryChange) || Boolean(excelPreview?.changes.length)));
     }
   };
 
@@ -163,8 +167,39 @@ export default function ConsolidationMapping({ profile, units = [], onDirtyChang
   const available = eligible.filter((item) => !selectedCodes.has(item.id) && matches(item, availableSearch));
   const mapped = editor ? mergeMappedMaster(editorMaster, editor.codes).filter((item) => matches(item, mappedSearch)) : [];
   const loading = !document || !headquarters || Boolean(member && !memberMaster);
-  const canEdit = Boolean(profile.canManage) && !saving;
+  const canEdit = Boolean(profile.canManage) && !saving && !excelBusy;
   const error = loadError || memberError;
+  const memberName = units.find((unit) => unit.id === member)?.name || member;
+  const excelContext = { profile, member, document, memberAccounts: memberMaster?.accCodes || [], hqAccounts: headquarters?.accCodes || [] };
+  const runExcel = async (action, fallback) => {
+    setExcelBusy(true); onBusyChange?.(true); setSaveError('');
+    try { await action(); }
+    catch (failure) { setSaveError(failure.message || fallback); }
+    finally { setExcelBusy(false); onBusyChange?.(false); }
+  };
+  const downloadExcel = () => runExcel(async () => {
+    const bytes = await exportAccountMapping(excelContext);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    const anchor = window.document.createElement('a');
+    anchor.href = url;
+    anchor.download = `Account Mapping - ${memberName.replace(/[<>:"/\\|?*]/g, '_')}.xlsx`;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, 'Unable to export the mapping workbook.');
+  const readExcel = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    void runExcel(async () => {
+      const preview = await previewAccountMapping(await file.arrayBuffer(), excelContext);
+      setExcelPreview(preview);
+      onDirtyChange?.(preview.changes.length > 0);
+    }, 'Unable to read the mapping workbook.');
+  };
+  const closeExcel = () => {
+    if (saving) return;
+    setExcelPreview(null); setSaveError(''); onDirtyChange?.(false);
+  };
 
   return <VStack as="section" gap={0} width="100%" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-none">
     <HStack gap={3} wrap="wrap" hAlign="between" vAlign="center" className="border-b border-border bg-card p-4">
@@ -172,12 +207,12 @@ export default function ConsolidationMapping({ profile, units = [], onDirtyChang
         <h2 className="text-base font-semibold text-balance text-foreground">{t('Consolidation Mapping')}</h2>
         <p className="text-sm text-pretty text-muted-foreground">{t('Map member master data to headquarters standards. Account types must match.')}</p>
       </VStack>
-      <Button variant="outline" size="sm" disabled={saving || Boolean(editor)} onClick={() => setReload((value) => value + 1)}><RefreshCw />{t('Reload mappings')}</Button>
+      <Button variant="outline" size="sm" disabled={saving || excelBusy || Boolean(editor)} onClick={() => setReload((value) => value + 1)}><RefreshCw />{t('Reload mappings')}</Button>
     </HStack>
     <HStack gap={6} wrap="wrap" vAlign="end" className="border-b border-border bg-muted/20 p-4">
       <VStack gap={1}><p className="text-xs font-medium text-muted-foreground">{t('Headquarters BU')}</p><p className="text-sm font-semibold text-foreground">{headquarters?.companyProfile?.name || profile.tenant}</p></VStack>
-      <MappingSelect label={t('Focus member')} value={member} options={members.map((id) => ({ id, name: units.find((unit) => unit.id === id)?.name || (id === member ? memberMaster?.companyProfile?.name : '') || id }))}
-        onChange={(value) => { if (value) { setSelectedMember(value); setDimensionId(''); setSaveError(''); } }} disabled={saving || Boolean(editor)} />
+      <MappingSelect label={t('Focus member')} tourTarget="consolidation-member" value={member} options={members.map((id) => ({ id, name: units.find((unit) => unit.id === id)?.name || (id === member ? memberMaster?.companyProfile?.name : '') || id }))}
+        onChange={(value) => { if (value) { setSelectedMember(value); setDimensionId(''); setSaveError(''); } }} disabled={saving || excelBusy || Boolean(editor)} />
     </HStack>
     {error ? <VStack gap={2} className="p-4"><p className="text-sm text-destructive">{error}</p><Button size="sm" variant="outline" onClick={() => setReload((value) => value + 1)}>{t('Retry')}</Button></VStack>
       : loading ? <p className="p-4 text-sm text-muted-foreground">{t('Loading mapping data…')}</p>
@@ -214,6 +249,13 @@ export default function ConsolidationMapping({ profile, units = [], onDirtyChang
                   <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
                     <StackItem size="fill" className="sm:max-w-sm"><Input type="search" className="bg-background" aria-label={t('Search headquarters master data')} placeholder={t('Search code or description…')} value={search} onChange={(event) => setSearch(event.target.value)} /></StackItem>
                     <HStack gap={2} vAlign="center"><Checkbox id="consolidation-unmapped" checked={unmappedOnly} onCheckedChange={(checked) => setUnmappedOnly(checked === true)} /><Label htmlFor="consolidation-unmapped">{t('Show unmapped only')}</Label></HStack>
+                  {tab === 'accounts' && <HStack data-tour="consolidation-excel" gap={2} wrap="wrap" className="rounded-lg bg-background data-[tour-active=true]:relative data-[tour-active=true]:z-50 data-[tour-active=true]:ring-4 data-[tour-active=true]:ring-primary">
+                    <Button size="sm" variant="outline" disabled={saving || excelBusy} onClick={() => void downloadExcel()}><Download />{t('Export Excel')}</Button>
+                    {profile.canManage && <>
+                      <input ref={excelInput} hidden type="file" accept=".xlsx" aria-label={t('Choose account mapping workbook')} onChange={readExcel} />
+                      <Button size="sm" variant="outline" disabled={saving || excelBusy} onClick={() => excelInput.current?.click()}><Upload />{t('Import Excel')}</Button>
+                    </>}
+                  </HStack>}
                   </HStack>
                   {tab === 'dimensions' && <p className="text-sm text-muted-foreground">{t('Member dimension ID')}: {category.memberDimensionId}</p>}
                   <section className="overflow-hidden rounded-lg border border-border bg-background [&_[data-slot=table-container]]:max-h-96 [&_[data-slot=table-container]]:overflow-auto">
@@ -231,7 +273,39 @@ export default function ConsolidationMapping({ profile, units = [], onDirtyChang
               </VStack>
             </Tabs.Content>
           </Tabs.Root>}
-    {!editor && saveError && <section role="alert" className="px-4 pb-4 text-sm text-destructive">{saveError}</section>}
+    {!editor && !excelPreview && saveError && <section role="alert" className="px-4 pb-4 text-sm text-destructive">{t(saveError)}</section>}
+    {excelPreview && <Dialog open onOpenChange={(open) => { if (!open) closeExcel(); }}>
+      <DialogContent className="flex max-h-dvh flex-col overflow-hidden sm:max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>{t('Preview account mapping import')}</DialogTitle>
+          <DialogDescription>{t('{member} · {changes} changes · {errors} errors. Blank HQ codes leave existing mappings unchanged.', {
+            member: memberName, changes: excelPreview.changes.length, errors: excelPreview.errors.length,
+          })}</DialogDescription>
+        </DialogHeader>
+        {saveError && <p role="alert" className="text-sm text-destructive">{t(saveError)}</p>}
+        {excelPreview.errors.length > 0 && <p role="alert" className="text-sm text-destructive">{t('Correct the highlighted Excel rows and import the file again.')}</p>}
+        {excelPreview.errors.length === 0 && excelPreview.changes.length === 0
+          ? <p>{t('No mapping changes to save.')}</p>
+          : <section className="min-h-0 overflow-auto">
+            <Table>
+              <TableHeader><TableRow>{['Excel row', 'Member Account Code', 'HQ Account Code', 'Reverse Sign', 'Result'].map((header) => <TableHead key={header}>{t(header)}</TableHead>)}</TableRow></TableHeader>
+              <TableBody>{[...excelPreview.errors, ...excelPreview.changes].map((entry) => <TableRow key={entry.number}>
+                <TableCell>{entry.number}</TableCell><TableCell>{entry.source}</TableCell>
+                <TableCell>{entry.previousTarget && entry.previousTarget !== entry.target ? `${entry.previousTarget} → ` : ''}{entry.target}</TableCell>
+                <TableCell>{entry.action ? t(entry.reverseSign ? 'Yes' : 'No') : ''}</TableCell>
+                <TableCell className={entry.error ? 'text-destructive' : undefined}>{t(entry.error || entry.action)}</TableCell>
+              </TableRow>)}</TableBody>
+            </Table>
+          </section>}
+        <DialogFooter>
+          <Button size="sm" variant="outline" onClick={closeExcel} disabled={saving}>{t('Cancel')}</Button>
+          <Button size="sm" disabled={saving || Boolean(excelPreview.errors.length) || !excelPreview.changes.length}
+            onClick={async () => { if (await persist(excelPreview.next)) setExcelPreview(null); }}>
+            {t(saving ? 'Saving…' : 'Save Mapping')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>}
     {notice && <section role="status" className="px-4 pb-4 text-sm text-muted-foreground">{t(notice)}</section>}
 
     <Dialog open={Boolean(editor)} onOpenChange={(open) => { if (!open) requestClose(); }}>
