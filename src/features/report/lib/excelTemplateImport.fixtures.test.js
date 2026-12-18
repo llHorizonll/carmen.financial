@@ -65,6 +65,17 @@ describe("Excel template import fixtures", () => {
     const roomRows = workbook.sheets.find(
       (sheet) => sheet.name === "Sum Room",
     ).detectedRows;
+    const admin = workbook.sheets.find((sheet) => sheet.name === "Admin");
+    const mappedAdmin = configureExcelSheetImport(admin, {
+      ...admin.importConfig,
+      accountMappingColumn: "AG:AH, AK:AL",
+    }, { accCodes: ["54030", "54040"] });
+    expect(mappedAdmin.importIssues.errors).toEqual([]);
+    expect(mappedAdmin.detectedRows.find((row) => row.id === "excel-row-32")).toMatchObject({
+      desc: "COMMISSION ON CREDIT CARDS",
+      isTotal: false,
+      accCodes: "54030, 54040",
+    });
 
     expect(workbook.sheets).toHaveLength(19);
     expect(workbook.sheets.filter((sheet) => sheet.isRecommended)).toHaveLength(

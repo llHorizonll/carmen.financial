@@ -546,16 +546,20 @@ describe("Excel template import", () => {
       ["Description", "Actual", "Budget"],
       ["Employee Benefits", 100, 90],
       ["Other Expenses", 200, 180],
+      ["Total Expenses", 300, 270],
     ];
     const codes = ["411020", "411030", "411040", "411050", "412020", "412030"];
     const firstMappingColumn = excelColumnToIndex("AG");
     codes.forEach((code, offset) => {
       matrix[1][firstMappingColumn + offset] = code;
     });
+    matrix[3][firstMappingColumn] = "999999";
+    matrix[3][firstMappingColumn + 4] = "999998";
+    const cellMatrix = [[], [], [], [undefined, { f: "SUM(B2:B3)" }]];
     const cellStyles = new Map();
-    const detected = analyzeExcelSheet("Room", matrix, [], cellStyles);
+    const detected = analyzeExcelSheet("Room", matrix, cellMatrix, cellStyles);
     const sheet = configureExcelSheetImport(
-      { ...detected, source: { matrix, cellMatrix: [], cellStyles } },
+      { ...detected, source: { matrix, cellMatrix, cellStyles } },
       { ...detected.importConfig, accountMappingColumn },
       { accCodes: [
         "411020", "411025", "411030", "411040", "411050", "412020", "412025", "412030",
@@ -564,6 +568,8 @@ describe("Excel template import", () => {
 
     expect(sheet.importIssues.errors).toEqual([]);
     expect(sheet.detectedRows[0].accCodes).toBe(expectedCodes);
+    expect(sheet.detectedRows[2]).toMatchObject({ isTotal: true, formula: "R1+R2", accCodes: "" });
+    expect(sheet.importIssues.warnings.join("\n")).not.toMatch(/999999|999998/);
   });
 
   it("ignores a description heading left of the detail labels", () => {

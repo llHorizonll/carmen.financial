@@ -858,6 +858,7 @@ const detectRows = (
   const configuredEndRow = toPositiveInteger(options.dataEndRow);
   let hasSection = false;
   const sourceRowNumbers = [];
+  const rawAccountMappings = [];
   const mappingChecks = [];
   const mappingWarnings = [];
   const mappingRequirements = { dept: false, accCodes: false, dimensions: false };
@@ -918,13 +919,7 @@ const detectRows = (
       mappingCatalogs.depts,
       normalizeDeptLookupCode,
     );
-    const accountResolution = resolveLinkedMappingValue(
-      rawAccCodes,
-      mappingCatalogs.accCodes,
-      normalizeAccLookupCode,
-    );
     const dept = deptResolution.value;
-    const accCodes = accountResolution.value;
     const dimensionFieldName = cleanMappingValue(sourceRow[dimensionMappingColumns.fieldName]);
     const dimensionOperator = cleanMappingValue(sourceRow[dimensionMappingColumns.operator]);
     const dimensionValue = cleanMappingValue(sourceRow[dimensionMappingColumns.value]);
@@ -935,7 +930,6 @@ const detectRows = (
     const hasDimensionMapping = Boolean(dimensionResolution.fieldKey && dimensionResolution.value);
     const hasLinkedMapping = Boolean(rawDept || rawAccCodes || hasDimensionMapping);
     mappingRequirements.dept ||= Boolean(rawDept);
-    mappingRequirements.accCodes ||= Boolean(rawAccCodes);
     mappingRequirements.dimensions ||= Boolean(dimensionFieldName || dimensionValue);
 
     if (dimensionResolution.warning) {
@@ -946,21 +940,7 @@ const detectRows = (
       );
     }
 
-    [
-      ["Department", deptResolution],
-      ["Account", accountResolution],
-    ].forEach(([label, resolution]) => {
-      resolution.rangeMatches.forEach(({ token, count }) => {
-        mappingChecks.push(
-          `Row ${sourceRowNumber} (${desc}): ${label} range ${token} matched ${count} system code${count === 1 ? "" : "s"}.`,
-        );
-      });
-      if (resolution.invalidTokens.length > 0) {
-        mappingWarnings.push(
-          `Row ${sourceRowNumber} (${desc}): ignored ${label.toLowerCase()} mapping values not found in the system: ${resolution.invalidTokens.join(", ")}.`,
-        );
-      }
-    });
+    recordMappingResolution("Department", deptResolution, sourceRowNumber, desc, mappingChecks, mappingWarnings);
     const indent = isStyleBoundary
       ? 0
       : hasSection
@@ -987,6 +967,7 @@ const detectRows = (
       ));
     if (isStyleBoundary) hasSection = true;
     sourceRowNumbers.push(sourceRowNumber);
+    rawAccountMappings.push(rawAccCodes);
 
     return [
       {
@@ -998,7 +979,7 @@ const detectRows = (
         dept,
         groupLevel: "L4",
         groups: "",
-        accCodes,
+        accCodes: "",
         percentBase: "",
         formula: "",
         indent,
@@ -1012,10 +993,21 @@ const detectRows = (
   return {
     rows,
     sourceRowNumbers,
+    rawAccountMappings,
     mappingChecks,
     mappingWarnings,
     mappingRequirements,
   };
+};
+
+const recordMappingResolution = (label, resolution, rowNumber, description, checks, warnings) => {
+  const rowLabel = `Row ${rowNumber} (${description})`;
+  resolution.rangeMatches.forEach(({ token, count }) => {
+    checks.push(`${rowLabel}: ${label} range ${token} matched ${count} system code${count === 1 ? "" : "s"}.`);
+  });
+  if (resolution.invalidTokens.length > 0) {
+    warnings.push(`${rowLabel}: ignored ${label.toLowerCase()} mapping values not found in the system: ${resolution.invalidTokens.join(", ")}.`);
+  }
 };
 
 const getImportConfigIssues = ({
@@ -1175,6 +1167,7 @@ export const analyzeExcelSheet = (
   const {
     rows,
     sourceRowNumbers,
+    rawAccountMappings,
     mappingChecks,
     mappingWarnings,
     mappingRequirements,
@@ -1197,6 +1190,14 @@ export const analyzeExcelSheet = (
     options,
   );
   importRowFormulas(rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes);
+  rows.forEach((row, index) => {
+    const raw = rawAccountMappings[index];
+    if (row.isTotal || !raw) return;
+    mappingRequirements.accCodes = true;
+    const resolution = resolveLinkedMappingValue(raw, mappingCatalogs.accCodes, normalizeAccLookupCode);
+    row.accCodes = resolution.value;
+    recordMappingResolution("Account", resolution, sourceRowNumbers[index], row.desc, mappingChecks, mappingWarnings);
+  });
   importPercentBases(rows, sourceRowNumbers, cellMatrix, columns, sourceColumnIndexes);
   const populatedRows = new Set();
   const populatedColumns = new Set();
